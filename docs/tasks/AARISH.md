@@ -56,6 +56,6 @@ checkpoint**.
 These are the rows of PLAN §6 for cohort, labels, audit, sensitivity, splits, metrics and
 reproducibility. All of them must pass and be recorded in `outputs/checks.md`.
 
-## Prompt for your Claude Code session
+## Prompt for your coding-agent session
 
 See `docs/CLI_PROMPT.md`.

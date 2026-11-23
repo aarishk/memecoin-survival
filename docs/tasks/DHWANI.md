@@ -57,9 +57,9 @@ ex
 - Seeds are fixed. GPU type, run time and peak memory are recorded in `outputs/run_log.md`.
 - `pytest -q` and `python run.py demo` pass before each PR.
 
-## Prompt for your Claude Code session (optional)
+## Prompt for your coding-agent session (optional; OpenCode, Claude Code or similar)
 
-> You are working in the repo `aarishk/memecoin-survival`. Read `CLAUDE.md`, `docs/PLAN.md`
+> You are working in the repo `aarishk/memecoin-survival`. Read `AGENTS.md`, `docs/PLAN.md`
 > (especially §4 data contracts and §5 models) and `docs/tasks/DHWANI.md`. My job is the fine-tuned
 > models:
 > 1. FinBERT with a 4-class head (A–D)

@@ -52,6 +52,10 @@ keeps trading, not only whether it is alive after a fixed two years.
 - **Date every model.** Only use predictors whose training data ends before 2024-10-15 (PLAN §5.1).
   Never use newer models (e.g. Qwen3, Llama 4, current chat assistants) to make predictions. Record
   each model's revision, release date and data cutoff in `outputs/model_dates.md`.
+- **The coding agent is not a data source.** It runs on a recent model that may know how coins
+  fared after 2024. Never ask it whether a specific coin survived, and never let it fill in labels,
+  dates or audit answers. Labels come only from the APIs and from manual checks on DEX Screener or
+  GeckoTerminal.
 - Never invent data, counts or results. If a source fails or returns less than expected, report it and
   stop. Don't fill the gap.
 - The budget is zero, so use free tiers only: Colab T4, DEX Screener, the GeckoTerminal public API, the

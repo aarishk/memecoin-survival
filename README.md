@@ -1,6 +1,6 @@
 # Predicting meme coin survival with financial LLMs
 
-> **Status (Nov 22, 2026):** the design changed after instructor feedback: the project now does survival analysis (how long each coin keeps trading). Start with `CLAUDE.md` and `docs/PLAN.md`. Some sections below still describe the original 2-year yes/no label and are updated during the build week.
+> **Status (Nov 22, 2026):** the design changed after instructor feedback: the project now does survival analysis (how long each coin keeps trading). Start with `AGENTS.md` and `docs/PLAN.md`. Some sections below still describe the original 2-year yes/no label and are updated during the build week.
 
 Course project code. Question: of the meme coins trading in October 2024, which are still
 alive in November 2026, and can language models reading each coin's website predict that

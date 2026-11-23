@@ -40,9 +40,9 @@
 - Runs are cached per coin and resume after a Colab disconnect.
 - `pytest -q` and `python run.py demo` pass before each PR.
 
-## Prompt for your Claude Code session (optional)
+## Prompt for your coding-agent session (optional; OpenCode, Claude Code or similar)
 
-> You are working in the repo `aarishk/memecoin-survival`. Read `CLAUDE.md`, `docs/PLAN.md`
+> You are working in the repo `aarishk/memecoin-survival`. Read `AGENTS.md`, `docs/PLAN.md`
 > (especially §2 questions, §4 data contracts and §5 models) and `docs/tasks/ARORA.md`. My job is
 > the prompted language models: Qwen2.5-7B (zero-shot, ICL, RAG), FinGPT zero-shot, and optionally
 > Llama-3.3-70B on Groq and FinMA.

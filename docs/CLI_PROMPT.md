@@ -1,7 +1,8 @@
-# Kickoff prompt for Aarish's Claude Code session
+# Kickoff prompt for Aarish's coding-agent session (OpenCode)
 
 Unzip `memecoin-survival.zip` (or clone the repo once it is on GitHub), `cd memecoin-survival`, start
-`claude`, and paste the prompt below.
+`opencode`, and paste the prompt below. OpenCode loads `AGENTS.md` automatically, so don't run
+`/init` (it would rewrite that file).
 
 ---
 
@@ -18,7 +19,7 @@ repo.
   `docs/tasks/AARISH.md`, `DHWANI.md` and `ARORA.md`, assigned to the right person, with labels
   `aarish` / `dhwani` / `arora`, plus `critical-path` on my items 2–4.
 
-**1. Read before doing anything else:** `CLAUDE.md`, `docs/PLAN.md`, `docs/PROF_FEEDBACK.md`
+**1. Read before doing anything else:** `AGENTS.md`, `docs/PLAN.md`, `docs/PROF_FEEDBACK.md`
 (both rounds of feedback), `docs/SYSTEM.md`, `docs/tasks/AARISH.md`, and the instructor's annotated
 outline in `docs/outline/`. Then tell me, in
 10 lines or fewer:
@@ -66,5 +67,5 @@ integration, freeze. Follow the checks in PLAN §6. After each item:
   git.
 - Ask me before spending money or trial credits, changing a data contract, force-pushing, or
   deleting anything.
-- Before the Sunday freeze, have a separate subagent that hasn't seen your work independently review
+- Before the Sunday freeze, have a separate subagent, or a fresh session that hasn't seen your work, independently review
   the labels, splits and metrics against PLAN §6, and report what it finds.

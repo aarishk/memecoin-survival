@@ -1,0 +1,22 @@
+# Data, caches and outputs live on the shared Google Drive folder, not in git
+project_data/
+outputs/
+*.parquet
+*.zip
+
+# Secrets
+.env
+*.key
+
+# Python / notebooks
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# OS / editors
+.DS_Store
+.vscode/
+.idea/

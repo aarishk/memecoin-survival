@@ -1,0 +1,17 @@
+# Google Colab already has most of these. Notebook 2 installs the GPU extras.
+numpy
+pandas
+pyarrow
+scikit-learn
+requests
+beautifulsoup4
+lxml
+matplotlib
+torch
+transformers
+peft
+accelerate
+bitsandbytes          # GPU only: 4-bit loading of the 7B models
+sentence-transformers # RAG retrieval
+lifelines             # survival analysis: Kaplan-Meier, Cox, C-index
+pytest

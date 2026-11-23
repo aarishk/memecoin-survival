@@ -11,7 +11,7 @@ from pathlib import Path
 import pandas as pd
 
 from . import baseline as _baseline
-from . import data, evaluate as _evaluate, features, labels as _labels, splits, webtext
+from . import data, evaluate as _evaluate, features, labels as _labels, splits, survival, webtext
 from .config import Config
 
 
@@ -31,7 +31,7 @@ def setup(root, demo: bool = False, **overrides) -> Config:
         cfg.retriever = "tfidf"
         cfg.test_size, cfg.val_size = min(cfg.test_size, 150), min(cfg.val_size, 100)
         cfg.finbert_epochs, cfg.finbert_max_len, cfg.n_boot = 2, 128, 300
-        print("DEMO MODE: synthetic data, mock DexScreener, tiny random models. Outputs go to", cfg.out_dir)
+        print("DEMO MODE: synthetic data and mock DexScreener. Outputs go to", cfg.out_dir)
     return cfg
 
 
@@ -72,6 +72,11 @@ def snapshot(cfg: Config, tag: str) -> pd.DataFrame:
 def make_labels(cfg: Config) -> pd.DataFrame:
     act = _active(cfg)
     lab = _labels.build_labels(cfg, act)
+    if cfg.demo:
+        from .demo import make_synthetic_survival
+        if not lab["n_snapshots"].eq(2).all():
+            raise ValueError("Run mock snapshots A and B before writing demo survival labels.")
+        make_synthetic_survival(cfg, act, lab)
     print("\nSurvival rate under other cut-offs:")
     print(_labels.sensitivity_table(cfg, act).to_string(index=False, float_format=lambda v: f"{v:.3f}"))
     _labels.audit_sample(cfg, act)
@@ -94,20 +99,18 @@ def website_text(cfg: Config) -> pd.DataFrame:
 
 def split(cfg: Config, force: bool = False) -> pd.DataFrame:
     text = pd.read_parquet(cfg.cache("website_text.parquet"))
-    return splits.make_splits(cfg, text, _labels.load_labels(cfg), data.load_master(cfg), force=force)
+    lab = survival.load_survival(cfg.cache("survival.csv"))
+    return splits.make_splits(cfg, text, lab, data.load_master(cfg), force=force)
 
 
 def text_frame(cfg: Config) -> pd.DataFrame:
-    lab = _labels.load_labels(cfg)
-    if int(lab["n_snapshots"].iloc[0]) < 2 and not cfg.demo:
-        print("NOTE: labels are provisional (one DexScreener check). Take snapshot 'b', re-run make_labels, "
-              "and only then train or prompt models for the final results.")
+    lab = survival.load_survival(cfg.cache("survival.csv"))
     return splits.text_frame(cfg, data.load_master(cfg), lab)
 
 
 def baseline(cfg: Config) -> None:
-    _baseline.predict_heldout(cfg, pd.read_parquet(cfg.cache("features.parquet")),
-                              _labels.load_labels(cfg), splits.load_splits(cfg))
+    _baseline.predict_cox_heldout(cfg, pd.read_parquet(cfg.cache("features.parquet")),
+                                  survival.load_survival(cfg.cache("survival.csv")), splits.load_splits(cfg))
 
 
 def finbert(cfg: Config):
@@ -129,14 +132,12 @@ def groq(cfg: Config, api_key: str | None = None, limit: int | None = None):
     return run_groq(cfg, text_frame(cfg), api_key=api_key, limit=limit, responder=responder)
 
 
-def evaluate(cfg: Config, ensemble: bool = True) -> pd.DataFrame:
-    lab = _labels.load_labels(cfg)
-    if ensemble:
-        _evaluate.make_ensemble(cfg, lab)
+def evaluate(cfg: Config) -> pd.DataFrame:
+    lab = survival.load_survival(cfg.cache("survival.csv"))
     res = _evaluate.evaluate(cfg, lab)
     print("\nSaved:", cfg.out_dir / "results.csv", "and figures in", cfg.fig_dir)
     if cfg.demo:
-        print("These numbers come from SYNTHETIC data and random tiny models. They are not results.")
+        print("These numbers come from SYNTHETIC data and mock predictions. They are not results.")
     return res
 
 
@@ -147,7 +148,7 @@ def error_examples(cfg: Config, model: str, n: int = 8) -> pd.DataFrame:
 def status(cfg: Config) -> None:
     """Which stages have been run so far."""
     checks = [("prepare", cfg.cache("master.parquet")), ("snapshot a", cfg.cache("dex_a_pairs.parquet")),
-              ("snapshot b", cfg.cache("dex_b_pairs.parquet")), ("labels", cfg.cache("labels.parquet")),
+              ("snapshot b", cfg.cache("dex_b_pairs.parquet")), ("survival labels", cfg.cache("survival.csv")),
               ("stage 1", cfg.out_dir / "stage1_summary.csv"), ("website text", cfg.cache("website_text.parquet")),
               ("splits", cfg.cache("splits.csv")), ("results", cfg.out_dir / "results.csv")]
     for name, path in checks:
@@ -157,23 +158,19 @@ def status(cfg: Config) -> None:
 
 
 def run_demo(root) -> pd.DataFrame:
-    """Run every stage on synthetic data. About two minutes on a laptop CPU."""
+    """Exercise the shared survival contracts offline on synthetic data."""
+    from .demo import write_mock_predictions
     cfg = setup(root, demo=True)
     prepare(cfg)
     pilot(cfg, 60)
     snapshot(cfg, "a")
     snapshot(cfg, "b")
     make_labels(cfg)
-    stage1(cfg)
+    lab = survival.load_survival(cfg.cache("survival.csv"))
+    print("Demo KM groups:", ", ".join(survival.kaplan_meier(lab, "chain")))
+    print(f"Demo chain log-rank statistic: {survival.logrank(lab, 'chain').test_statistic:.3f}")
     website_text(cfg)
-    split(cfg)
+    heldout = split(cfg)
     baseline(cfg)
-    finbert(cfg)
-    lm(cfg, "fingpt", "zero")
-    lm(cfg, "finma", "zero")
-    for mode in ("zero", "icl", "rag"):
-        lm(cfg, "qwen", mode)
-    groq(cfg)
-    res = evaluate(cfg)
-    error_examples(cfg, "finbert")
-    return res
+    write_mock_predictions(cfg, heldout)
+    return evaluate(cfg)

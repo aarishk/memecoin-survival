@@ -1,34 +1,37 @@
 # Predicting meme coin survival with financial LLMs
 
-> **Status (Nov 22, 2026):** the design changed after instructor feedback: the project now does survival analysis (how long each coin keeps trading). Start with `AGENTS.md` and `docs/PLAN.md`. Some sections below still describe the original 2-year yes/no label and are updated during the build week.
+> **Build-week status:** the shared scaffolding runs on synthetic data. Real survival labels, Stage 1 analysis and the four-category text model runners are tracked separately. Start with `AGENTS.md` and `docs/PLAN.md`.
 
-Course project code. Question: of the meme coins trading in October 2024, which are still
-alive in November 2026, and can language models reading each coin's website predict that
-better than simple warning signs?
+Course project question: how long do the meme coins trading in October 2024 keep trading,
+and does saved website text improve on the October 2024 market and site indicators?
 
 - **Inputs (October 2024):** the MemeChain dataset (Mongardini & Mei, 2026), Zenodo record 18246856.
-- **Answer (November 2026):** whether each coin still trades, checked on DexScreener's free API.
+- **Outcome:** the last day with at least USD 100 in DEX trading volume, or right censoring at
+  the end of follow-up for coins that pass both DEX Screener snapshots. See PLAN §3.
 
-## Status: what has and has not been run
+## Local CPU smoke test
 
-| Part | Status |
-|---|---|
-| Whole pipeline on synthetic data (`DEMO = True`) | Runs end to end; 11 offline tests pass |
-| All three notebooks in demo mode | Execute without errors |
-| MemeChain download and real column names | **Not yet run.** Loader follows the dataset's README; step 1.1 prints counts to compare with the paper |
-| Live DexScreener calls | **Not yet run.** Client follows the public API docs and is tested against a mock with the same response shape |
-| Real FinBERT / FinGPT / FinMA / Qwen / Groq runs | **Not yet run.** Same code path tested with tiny local models |
+```bash
+python -m pip install -r requirements.txt
+python -m pytest -q
+python run.py demo
+```
 
-There are no real results yet. Anything in `outputs_demo/` is synthetic and watermarked.
+The demo uses fake DEX responses, A–D survival labels, a Cox baseline, mock text predictions
+and C-index evaluation. It needs no data download, API key or GPU. It writes to `cache_demo/`
+and `outputs_demo/` under the chosen root; these are not real labels or results. If an older
+binary demo used that root, pass `--root` with a fresh directory rather than reusing its caches.
 
 ## Quick start (Google Colab)
 
-1. Unzip this folder into Google Drive as `MyDrive/memecoin_survival/`.
-2. Open `notebooks/01_data_labels_baseline.ipynb` in Colab. Set `DEMO = True`, run all cells
-   (about two minutes), and confirm it finishes. Then set `DEMO = False` and run it for real.
-3. A few days later, run the snapshot B cell and re-run the label cell.
-4. Open `notebooks/02_text_models.ipynb` on a T4 GPU and run the models.
-5. Open `notebooks/03_results.ipynb` for the table and charts.
+1. Add a Drive shortcut so the shared data is available at `MyDrive/memecoin_survival/project_data`.
+   If your shortcut differs, set `MEMESURV_DATA_ROOT` to its absolute path.
+2. Store a fine-grained read-only GitHub token for this repo in Colab Secrets as `GH_TOKEN`.
+   The first notebook cell clones code to `/content/memecoin-survival` without putting the
+   token in the remote URL. Use a fresh runtime or update that checkout to pick up new commits.
+3. For the offline smoke test, use `python run.py demo`. For real work, use the notebook for
+   your role and wait for `labels-v1` before Stage 2. Do not run the legacy binary model cells
+   against the shared data or outputs.
 
 Everything is saved under `project_data/` on Drive, and every long step resumes where it stopped.
 
@@ -44,30 +47,29 @@ Everything is saved under `project_data/` on Drive, and every long step resumes 
 
 | Name in `predictions/` | What it is |
 |---|---|
-| `warning_signs` | Logistic regression on chain, age, market cap, volume, logo, socials, domain details, name theme |
+| `cox` | Cox regression on the 17 October 2024 indicators |
 | `finbert` | FinBERT fine-tuned on website text |
 | `fingpt_zero` | FinGPT (Llama-2-7B + LoRA), zero-shot |
 | `qwen_zero`, `qwen_icl`, `qwen_rag` | Qwen2.5-7B-Instruct: zero-shot, with 8 fixed examples, with 5 retrieved similar sites |
 | `finma_zero` (optional) | FinMA-7B-full, zero-shot |
 | `llama70b_zero` (optional) | Llama-3.3-70B on Groq, zero-shot |
-| `ensemble` | Warning signs + the text model with the best validation AUROC |
+| `ensemble` | Rank average of the Cox score and the text model selected on validation C-index (integration deliverable) |
 
-Language models are scored by comparing the probability of "Yes" with "No" as the first answer
-token, which gives a continuous score for AUROC. Groq returns no token probabilities, so that
-model states a 0 to 100 number instead.
+The A–D contract is in PLAN §4. Text model scores are the expected category indices; the Cox
+score is minus partial hazard. Higher scores always predict longer survival.
 
 ## Method notes worth knowing
 
-- **Survival label.** Alive = at least one pool with 24h volume >= $100 and liquidity >= $1,000.
-  Survive = alive in both DexScreener checks. Change the cut-offs in `memesurv/config.py`.
+- **Still trading.** At least one pool meets 24h volume >= $100 and liquidity >= $1,000 in
+  both snapshots. The two checks alone do not establish an exact stop date.
 - **Pair cap.** A batch call returns at most about 30 pools, so coins from full responses are
   re-checked one by one. Otherwise live coins could be missed.
 - **Splits.** Coins sharing a website (same domain or identical text) stay in one split, so no
   model sees a test site in training or as a RAG neighbour. The split is created once and kept.
 - **Readable sites only.** Parked domains, error pages and JavaScript-only pages are filtered out.
   Whether a site was saved at all is a feature of the warning-sign model instead.
-- **Fair comparison.** Every model is scored on the same test coins; thresholds for macro-F1 are
-  chosen on the validation set; confidence intervals come from 2,000 bootstrap resamples.
+- **Fair comparison.** Every model is scored on the same test coins using paired C-index
+  bootstraps (2,000 for real runs). Missing predictions and parse failures are counted.
 
 ## Troubleshooting
 
@@ -75,9 +77,8 @@ model states a 0 to 100 number instead.
   the loader expects. The error names it; fix the mapping in `memesurv/data.py` or `CHAIN_ALIASES`.
 - **DexScreener returns HTTP 429.** The client backs off and retries. If it persists, lower
   `requests_per_minute` in `DexScreenerClient`.
-- **Few readable websites or few survivors in the test set.** Raise `cfg.test_size` and run
-  `P.split(cfg, force=True)` before any text model. If readable sites are very scarce, lower
-  `cfg.min_words`.
+- **Few readable websites or few category-D coins.** Report the observed counts and uncertainty;
+  don't redraw the split or change the A–D cutoffs based on held-out results.
 - **FinGPT.** Use the model ids from the course notebook if they differ:
   `cfg.models["fingpt"].update(model_id="...", adapter_id="...")`.
 - **FinMA runs out of memory or its tokenizer fails.** The repository ships full-precision
@@ -86,14 +87,14 @@ model states a 0 to 100 number instead.
   `TheFinAI/finma-7b-nlp` automatically. If it still fails, report FinMA as not runnable on
   free hardware.
 - **Groq stops early.** That is the daily free limit. Run the cell again the next day.
-- **A model "is not following the answer format".** It puts little probability on Yes/No.
-  Its ranking may still be usable, but mention it in the limitations.
+- **A model fails to return A–D probabilities.** Retain the row, mark `parse_ok=False`, and
+  report the number of failures.
 
 ## Layout
 
 ```
 memesurv/        config, data, labels, features, webtext, splits, baseline,
-                 finbert, lm, prompts, retrieval, groq_client, evaluate, pipeline, demo
+                  survival, finbert, lm, prompts, retrieval, groq_client, evaluate, pipeline, demo
 notebooks/       01_data_labels_baseline, 02_text_models, 03_results
 tests/           offline tests:  python -m pytest -q tests
 run.py           command line:   python run.py demo

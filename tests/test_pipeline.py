@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from memesurv import data, labels, pipeline as P, splits, webtext
+from memesurv import data, labels, pipeline as P, splits, survival, webtext
 from memesurv.config import EVM_CHAINS
 from memesurv.groq_client import parse_score
 
@@ -120,10 +120,19 @@ def test_parse_score():
 
 def test_full_demo_run(tmp_path):
     res = P.run_demo(tmp_path)
-    assert {"warning_signs", "finbert", "fingpt_zero", "finma_zero", "qwen_zero", "qwen_icl", "qwen_rag",
-            "llama70b_zero", "ensemble"} <= set(res["model"])
-    assert res["auroc"].between(0, 1).all() and (res["auroc_lo"] <= res["auroc_hi"]).all()
-    cfg2 = P.setup(tmp_path, demo=True)
-    for f in ["auroc_by_model.png", "roc_curves.png", "survival_by_chain.png",
-              "survival_by_launch_cohort.png", "warning_sign_coefficients.png"]:
-        assert (cfg2.fig_dir / f).exists()
+    assert set(res["model"]) == {"cox", "demo_text"}
+    assert res["c_index"].between(0, 1).all() and (res["c_index_lo"] <= res["c_index_hi"]).all()
+    labeled = survival.load_survival(tmp_path / "cache_demo" / "survival.csv")
+    assert set(labeled["category"].dropna()) == set(survival.CATEGORIES)
+    assert labeled.loc[~labeled["date_known"], "time_days"].isna().all()
+    assert labeled["alive_snapshots"].eq(labeled["event"].eq(0)).all()
+    out = tmp_path / "outputs_demo"
+    for model in ("cox", "demo_text"):
+        predictions = pd.read_csv(out / "predictions" / f"{model}.csv")
+        assert tuple(predictions.columns) == survival.PREDICTION_COLUMNS
+        assert set(predictions["split"]) == {"val", "test"}
+        assert np.allclose(predictions[list(survival.PROBABILITY_COLUMNS)].sum(axis=1), 1)
+        assert predictions["parse_ok"].all()
+        assert (out / f"confusion_{model}.csv").exists()
+    for f in ["c_index_by_model.png", "roc_curves.png"]:
+        assert (out / "figures" / f).exists()

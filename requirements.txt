@@ -3,6 +3,7 @@ numpy
 pandas
 pyarrow
 scikit-learn
+scipy>=1.9             # category-stratified, website-grouped splits
 requests
 beautifulsoup4
 lxml

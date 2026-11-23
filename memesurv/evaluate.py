@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import average_precision_score, f1_score, roc_auc_score, roc_curve
+from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, roc_auc_score, roc_curve
 
 from .config import Config
+from .splits import load_splits
+from .survival import CATEGORIES, PREDICTION_COLUMNS, PROBABILITY_COLUMNS, c_index, paired_bootstrap
 
-BASELINE = "warning_signs"
+BASELINE = "cox"
 MODEL_LABELS = {
-    "warning_signs": "Warning signs (logistic regression)",
-    "warning_signs_gbm": "Warning signs (gradient boosting)",
+    "cox": "Cox (October indicators)",
+    "demo_text": "Mock text predictions",
     "finbert": "FinBERT, fine-tuned",
     "fingpt_zero": "FinGPT, zero-shot",
     "finma_zero": "FinMA-7B, zero-shot",
@@ -28,13 +30,6 @@ INK, MUTED, GRID, NEUTRAL = "#0b0b0b", "#52514e", "#e4e3df", "#8a8984"
 # ---------------------------------------------------------------------------
 # Metrics
 # ---------------------------------------------------------------------------
-def best_threshold(y: np.ndarray, s: np.ndarray) -> float:
-    """Score cut-off that maximises macro-F1 (chosen on validation data only)."""
-    cands = np.unique(np.quantile(s, np.linspace(0.02, 0.98, 49)))
-    f1s = [f1_score(y, (s >= c).astype(int), average="macro", zero_division=0) for c in cands]
-    return float(cands[int(np.argmax(f1s))])
-
-
 def survivors_in_top(y: np.ndarray, s: np.ndarray, frac: float = 0.2) -> float:
     """Share of the actual survivors found in the `frac` of coins with the highest survival score.
     A random model scores `frac` (0.20 for the top 20%)."""
@@ -45,114 +40,84 @@ def survivors_in_top(y: np.ndarray, s: np.ndarray, frac: float = 0.2) -> float:
     return float(y[best].sum() / y.sum())
 
 
-def bootstrap(y: np.ndarray, scores: dict[str, np.ndarray], n_boot: int, seed: int) -> dict[str, np.ndarray]:
-    """AUROC for each score vector over the same resamples (so differences are paired)."""
-    rng = np.random.default_rng(seed)
-    out = {k: [] for k in scores}
-    n = len(y)
-    while len(next(iter(out.values()))) < n_boot:
-        idx = rng.integers(0, n, n)
-        if y[idx].min() == y[idx].max():
-            continue
-        for k, s in scores.items():
-            out[k].append(roc_auc_score(y[idx], s[idx]))
-    return {k: np.asarray(v) for k, v in out.items()}
-
-
 def load_predictions(cfg: Config) -> dict[str, pd.DataFrame]:
     preds = {}
     for p in sorted(cfg.preds_dir.glob("*.csv")):
-        d = pd.read_csv(p)
-        if {"token_id", "split", "score"} <= set(d.columns) and len(d):
-            preds[p.stem] = d.dropna(subset=["score"])
+        d = pd.read_csv(p, dtype={"token_id": str})
+        if (not set(PREDICTION_COLUMNS) <= set(d.columns) or d.empty
+                or d["token_id"].isna().any() or d["token_id"].duplicated().any()
+                or not d["split"].isin(["val", "test"]).all()
+                or not pd.api.types.is_bool_dtype(d["parse_ok"])):
+            raise ValueError(f"{p.name} is not a PLAN §4 prediction file. Keep legacy files outside predictions/.")
+        valid = d.loc[d["parse_ok"]]
+        probs = valid[list(PROBABILITY_COLUMNS)].to_numpy(dtype=float)
+        scores = valid["score"].to_numpy(dtype=float)
+        if not (np.isfinite(scores).all() and ((probs >= 0) & (probs <= 1)).all()
+                and np.allclose(probs.sum(axis=1), 1)):
+            raise ValueError(f"{p.name} has invalid probabilities or scores on parse_ok rows.")
+        preds[p.stem] = d
     return preds
 
 
-def make_ensemble(cfg: Config, labels: pd.DataFrame) -> str | None:
-    """Average the rank of the baseline and the text model with the best VALIDATION AUROC."""
-    preds = load_predictions(cfg)
-    if BASELINE not in preds:
-        return None
-    lab = labels.set_index("token_id")["survive"]
-    best, best_auc = None, -1.0
-    for name, d in preds.items():
-        if name.startswith("warning_signs") or name == "ensemble":
-            continue
-        v = d[d["split"] == "val"]
-        if len(v) < 30 or lab.reindex(v["token_id"]).nunique() < 2:
-            continue
-        auc = roc_auc_score(lab.reindex(v["token_id"]).values, v["score"].values)
-        if auc > best_auc:
-            best, best_auc = name, auc
-    if best is None:
-        return None
-    m = preds[BASELINE].merge(preds[best], on=["token_id", "split"], suffixes=("_a", "_b"))
-    m["score"] = (m.groupby("split")["score_a"].rank(pct=True) + m.groupby("split")["score_b"].rank(pct=True)) / 2
-    m[["token_id", "split", "score"]].to_csv(cfg.preds_dir / "ensemble.csv", index=False)
-    print(f"Ensemble = warning signs + {best} (best validation AUROC {best_auc:.3f}).")
-    return best
-
-
 def evaluate(cfg: Config, labels: pd.DataFrame, make_figures: bool = True) -> pd.DataFrame:
-    """Score every predictions/*.csv on the test set. Writes outputs/results.csv and figures."""
+    """Score the same valid held-out rows for every model; never tune on the test set."""
     preds = load_predictions(cfg)
     if not preds:
         raise FileNotFoundError(f"No prediction files in {cfg.preds_dir}")
-    lab = labels.set_index("token_id")["survive"]
-    rows, curves, boots = [], {}, {}
-    base_test = preds.get(BASELINE)
-    base_test = base_test[base_test["split"] == "test"].set_index("token_id")["score"] if base_test is not None else None
-
+    splits = load_splits(cfg).set_index("token_id")["split"]
+    expected = splits.index[splits.eq("test")].sort_values()
+    common = expected
+    tests = {}
     for name, d in preds.items():
-        test = d[d["split"] == "test"]
-        val = d[d["split"] == "val"]
-        y = lab.reindex(test["token_id"]).values.astype(int)
-        s = test["score"].values.astype(float)
-        if len(y) < 20 or y.min() == y.max():
-            print(f"Skipping {name}: not enough test coins of both classes ({len(y)}).")
-            continue
-        if len(val) >= 30 and lab.reindex(val["token_id"]).nunique() == 2:
-            thr = best_threshold(lab.reindex(val["token_id"]).values.astype(int), val["score"].values)
-            thr_src = "validation"
-        else:
-            thr, thr_src = float(np.median(s)), "test median (no validation scores)"
-        scores = {"m": s}
-        if base_test is not None and name != BASELINE:
-            scores["b"] = base_test.reindex(test["token_id"]).values.astype(float)
-            if np.isnan(scores["b"]).any():
-                scores.pop("b")
-        bs = bootstrap(y, scores, cfg.n_boot, cfg.seed)
+        if not (splits.reindex(d["token_id"]).to_numpy() == d["split"].to_numpy()).all():
+            raise ValueError(f"{name} contains a coin outside its declared held-out split.")
+        test = d.loc[d["split"].eq("test")].set_index("token_id")
+        tests[name] = test
+        common = common.intersection(test.index[test["parse_ok"]], sort=False)
+    if not len(common):
+        raise ValueError("No common test predictions with parse_ok=True.")
+    lab = labels.set_index("token_id").reindex(common)
+    if lab["time_days"].isna().any() or not lab["category"].isin(CATEGORIES).all():
+        raise ValueError("Stage 2 test coins must have observed times and A–D categories.")
+    t, e = lab["time_days"].to_numpy(dtype=float), lab["event"].to_numpy(dtype=int)
+    y = lab["category"].eq("D").to_numpy(dtype=int)
+    scores = {name: test.loc[common, "score"].to_numpy(dtype=float) for name, test in tests.items()}
+    boots = paired_bootstrap(t, scores, e, cfg.n_boot, cfg.seed)
+    rows, curves = [], {}
+    for name, test in tests.items():
+        s, bs = scores[name], boots[name]
+        probs = test.loc[common, list(PROBABILITY_COLUMNS)].to_numpy(dtype=float)
+        category = np.array(CATEGORIES)[probs.argmax(axis=1)]
+        ci = np.percentile(bs, [2.5, 97.5]) if len(bs) else (np.nan, np.nan)
+        has_two_classes = len(np.unique(y)) == 2
         row = {
             "model": name, "label": MODEL_LABELS.get(name, name),
-            "n_test": len(y), "n_survivors": int(y.sum()),
-            "auroc": roc_auc_score(y, s),
-            "auroc_lo": np.percentile(bs["m"], 2.5), "auroc_hi": np.percentile(bs["m"], 97.5),
-            "avg_precision": average_precision_score(y, s),
-            "macro_f1": f1_score(y, (s >= thr).astype(int), average="macro", zero_division=0),
+            "n_test": len(y), "n_expected": len(expected), "n_survivors": int(y.sum()),
+            "n_missing": len(expected) - len(test), "n_parse_failed": int((~test["parse_ok"]).sum()),
+            "c_index": c_index(t, s, e), "c_index_lo": ci[0], "c_index_hi": ci[1], "n_boot": len(bs),
+            "auroc": roc_auc_score(y, probs[:, 3]) if has_two_classes else np.nan,
+            "accuracy": accuracy_score(lab["category"], category),
+            "macro_f1": f1_score(lab["category"], category, labels=CATEGORIES, average="macro", zero_division=0),
             "survivors_in_top20": survivors_in_top(y, s, 0.2),
-            "threshold": thr, "threshold_from": thr_src,
         }
-        if "b" in bs:
-            diff = bs["m"] - bs["b"]
-            row.update({"auroc_minus_baseline": row["auroc"] - roc_auc_score(y, scores["b"]),
-                        "diff_lo": np.percentile(diff, 2.5), "diff_hi": np.percentile(diff, 97.5),
-                        "share_boot_above_baseline": float((diff > 0).mean())})
+        if BASELINE in scores and name != BASELINE:
+            diff_ci = np.percentile(bs - boots[BASELINE], [2.5, 97.5]) if len(bs) else (np.nan, np.nan)
+            row.update(c_index_minus_baseline=row["c_index"] - c_index(t, scores[BASELINE], e),
+                       diff_lo=diff_ci[0], diff_hi=diff_ci[1])
         rows.append(row)
-        curves[name] = roc_curve(y, s)[:2]
-        boots[name] = bs["m"]
-
-    res = pd.DataFrame(rows).sort_values("auroc", ascending=False).reset_index(drop=True)
+        if has_two_classes:
+            curves[name] = roc_curve(y, probs[:, 3])[:2]
+        pd.DataFrame(confusion_matrix(lab["category"], category, labels=CATEGORIES), index=CATEGORIES,
+                     columns=CATEGORIES).rename_axis("actual").to_csv(cfg.out_dir / f"confusion_{name}.csv")
+    res = pd.DataFrame(rows).sort_values("c_index", ascending=False).reset_index(drop=True)
     res.to_csv(cfg.out_dir / "results.csv", index=False)
-    show = res[["label", "n_test", "auroc", "auroc_lo", "auroc_hi", "avg_precision",
-                "survivors_in_top20"] + (["auroc_minus_baseline", "diff_lo", "diff_hi"]
-                                              if "auroc_minus_baseline" in res else [])]
-    base_rate = res["n_survivors"].iloc[0] / res["n_test"].iloc[0]
-    print(f"\nTest-set results (survival rate {base_rate:.1%}; a random model has AUROC 0.50, "
-          f"average precision {base_rate:.2f}, survivors in top 20% 0.20):")
-    print(show.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
+    shown = ["label", "n_test", "n_expected", "n_parse_failed", "c_index", "c_index_lo", "c_index_hi", "auroc"]
+    print(res[shown].to_string(index=False, float_format=lambda v: f"{v:.3f}"))
     if make_figures:
-        plot_auroc_bars(cfg, res)
-        plot_roc(cfg, res, curves)
+        if res["c_index"].notna().any():
+            plot_c_index_bars(cfg, res)
+        if curves:
+            plot_roc(cfg, res, curves)
     return res
 
 
@@ -264,32 +229,31 @@ def plot_stage1(cfg: Config, master: pd.DataFrame, labels: pd.DataFrame):
         _finish(cfg, fig, "warning_sign_coefficients.png")
 
 
-def plot_auroc_bars(cfg: Config, res: pd.DataFrame):
+def plot_c_index_bars(cfg: Config, res: pd.DataFrame):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    r = res.sort_values("auroc")
+    r = res.dropna(subset=["c_index"]).sort_values("c_index")
     fig, ax = plt.subplots(figsize=(7.6, 0.5 * len(r) + 1.6))
     y = np.arange(len(r))
-    colors = [NEUTRAL if m.startswith("warning_signs") else SERIES[0] for m in r["model"]]
-    ax.barh(y, r["auroc"], color=colors, height=0.6, zorder=2)
-    ax.errorbar(r["auroc"], y, xerr=[r["auroc"] - r["auroc_lo"], r["auroc_hi"] - r["auroc"]],
-                fmt="none", ecolor=INK, elinewidth=1, capsize=3, zorder=3)
-    for yi, v, hi in zip(y, r["auroc"], r["auroc_hi"]):
-        ax.text(hi + 0.012, yi, f"{v:.3f}", va="center", fontsize=10, color=INK)
+    colors = [NEUTRAL if m == BASELINE else SERIES[0] for m in r["model"]]
+    ax.barh(y, r["c_index"], color=colors, height=0.6, zorder=2)
+    ax.hlines(y, r["c_index_lo"], r["c_index_hi"], color=INK, linewidth=1, zorder=3)
+    for yi, v, hi in zip(y, r["c_index"], r["c_index_hi"].fillna(r["c_index"])):
+        ax.text(max(v, hi) + 0.012, yi, f"{v:.3f}", va="center", fontsize=10, color=INK)
     ax.axvline(0.5, color=INK, linewidth=1, linestyle=(0, (4, 3)))
     ax.text(0.5, len(r) - 0.42, "random guess", ha="center", va="bottom", fontsize=9, color=MUTED)
     ax.set_ylim(-0.6, len(r) - 0.05)
     ax.set_yticks(y)
     ax.set_yticklabels(r["label"], fontsize=10, color=INK)
-    ax.set_xlim(min(0.3, r["auroc_lo"].min() - 0.03), min(1.08, r["auroc_hi"].max() + 0.1))
-    ax.set_xlabel("AUROC on the shared test set (bars: 95% bootstrap interval)", color=MUTED, fontsize=10)
+    ax.set_xlim(0, 1.08)
+    ax.set_xlabel("C-index on the shared test set (lines: 95% bootstrap interval)", color=MUTED, fontsize=10)
     ax.xaxis.grid(True, color=GRID, linewidth=0.8)
-    ax.set_title("Which model best predicts two-year survival?", loc="left", fontsize=12.5,
+    ax.set_title("Which model best ranks trading lifetimes?", loc="left", fontsize=12.5,
                  color=INK, fontweight="bold", pad=12)
     _style(ax)
-    return _finish(cfg, fig, "auroc_by_model.png")
+    return _finish(cfg, fig, "c_index_by_model.png")
 
 
 def plot_roc(cfg: Config, res: pd.DataFrame, curves: dict):
@@ -298,7 +262,7 @@ def plot_roc(cfg: Config, res: pd.DataFrame, curves: dict):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    others = [m for m in res["model"] if not m.startswith("warning_signs") and m != "ensemble"][:3]
+    others = [m for m in res["model"] if m != BASELINE and m in curves][:3]
     names = ([BASELINE] if BASELINE in curves else []) + others
     fig, ax = plt.subplots(figsize=(5.6, 5.2))
     ax.plot([0, 1], [0, 1], color=NEUTRAL, linewidth=1, linestyle=(0, (4, 3)))

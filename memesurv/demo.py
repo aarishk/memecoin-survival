@@ -1,7 +1,4 @@
-"""Offline smoke test: a synthetic dataset in MemeChain's layout, a mock DexScreener,
-and tiny random models. Nothing here says anything about real meme coins; it only
-proves that every stage of the pipeline runs before you spend time on the real data.
-"""
+"""Offline fixtures: synthetic MemeChain data, mock snapshots and sample model outputs."""
 from __future__ import annotations
 
 import json
@@ -12,7 +9,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .config import EVM_CHAINS, Config
+from .config import EVM_CHAINS, SNAPSHOT_DATE, Config
+from .survival import CUTOFFS, END_DATE, PREDICTION_COLUMNS, PROBABILITY_COLUMNS, SURVIVAL_COLUMNS
 
 GOOD = ("audited contract liquidity locked roadmap team doxxed utility staking partnership community governance "
         "transparent treasury listing exchange charity tokenomics burn verified multisig whitepaper milestones").split()
@@ -63,7 +61,7 @@ def make_synthetic_dataset(cfg: Config, n: int = 4000, seed: int = 7) -> Path:
         sym = re.sub(r"[^A-Z]", "", name.upper())[:5]
         has_date = rng.random() < 0.91
         age = float(rng.exponential(250)) if rng.random() < 0.8 else float(rng.uniform(0, 30))
-        created = pd.Timestamp("2024-10-15") - pd.Timedelta(days=age)
+        created = pd.Timestamp(SNAPSHOT_DATE) - pd.to_timedelta(age, unit="D")
         active = has_date and rng.random() < (0.72 if age > 3 else 0.9) * (0.75 + 0.15 * (q > 0))
         mcap = float(np.exp(rng.normal(9.5 + 1.2 * q, 1.8)))
         vol = float(mcap * np.exp(rng.normal(-3 + 0.4 * q, 1.2)))
@@ -90,7 +88,7 @@ def make_synthetic_dataset(cfg: Config, n: int = 4000, seed: int = 7) -> Path:
                          discord=f"https://discord.gg/{i}" if rng.random() < 0.12 + 0.1 * (q > 1) else np.nan,
                          domain=domain if has_site else np.nan,
                          registrar=rng.choice(["GoDaddy.com, LLC", "NameCheap, Inc.", "Cloudflare, Inc.", "Tucows", "Dynadot"]) if has_site else np.nan,
-                         expiry=(pd.Timestamp("2024-10-15") + pd.Timedelta(days=float(rng.uniform(20, 300) + 250 * (q > 0.5)))) if has_site else pd.NaT,
+                         expiry=(pd.Timestamp(SNAPSHOT_DATE) + pd.to_timedelta(rng.uniform(20, 300) + 250 * (q > 0.5), unit="D")) if has_site else pd.NaT,
                          logo=rng.random() < 1 / (1 + np.exp(-(-0.3 + 0.7 * q))), html=html))
         # Ground truth for the mock exchange API
         key = f"{chain}|{addr.lower() if chain in EVM_CHAINS else addr}"
@@ -141,6 +139,47 @@ def make_synthetic_dataset(cfg: Config, n: int = 4000, seed: int = 7) -> Path:
                  ).to_csv(root / "memes_with_image_paths.csv", index=False)
     cfg.cache("mock_truth.json").write_text(json.dumps(truth))
     return root
+
+
+def make_synthetic_survival(cfg: Config, cohort: pd.DataFrame, snapshots: pd.DataFrame) -> pd.DataFrame:
+    """Write fake dates only for a demo; D agrees with the mock two-snapshot labels."""
+    if not cfg.demo:
+        raise ValueError("Synthetic survival labels require demo mode.")
+    rng = np.random.default_rng(cfg.seed)
+    entry, end = pd.Timestamp(SNAPSHOT_DATE), pd.Timestamp(END_DATE)
+    horizon = (end - entry).days
+    out = cohort[["token_id", "chain"]].merge(snapshots[["token_id", "survive"]],
+                                            on="token_id", validate="one_to_one", how="left")
+    if out["survive"].isna().any():
+        raise ValueError("Mock snapshots must cover the demo cohort.")
+    alive = out.pop("survive").astype(bool).to_numpy()
+    time = rng.integers(1, horizon, len(out))
+    unknown = ~alive & (rng.random(len(out)) < 0.06)
+    dates = entry + pd.to_timedelta(time, unit="D")
+    out["entry_date"], out["end_date"] = SNAPSHOT_DATE, END_DATE
+    out["last_active_date"] = dates.where(~(alive | unknown))
+    out["event"] = (~alive).astype(int)
+    out["time_days"] = pd.array(np.where(unknown, np.nan, np.where(alive, horizon, time)), dtype="Int64")
+    out["date_known"] = ~unknown
+    out["date_source"] = np.select([alive, unknown], ["snapshot", "none"], default="dune")
+    category = np.select([alive, time < CUTOFFS[0], time < CUTOFFS[1]], ["D", "A", "B"], default="C")
+    out["category"] = pd.Series(category, index=out.index).mask(unknown)
+    out["alive_snapshots"] = alive
+    out = out.loc[:, list(SURVIVAL_COLUMNS)]
+    out.to_csv(cfg.cache("survival.csv"), index=False)
+    return out
+
+
+def write_mock_predictions(cfg: Config, split: pd.DataFrame) -> None:
+    """Mock the new text prediction contract without using labels or teammates' legacy runners."""
+    if not cfg.demo:
+        raise ValueError("Mock predictions require demo mode.")
+    out = split.loc[split["split"].isin(["val", "test"]), ["token_id", "split"]].copy()
+    probs = np.random.default_rng(cfg.seed).dirichlet(np.ones(4), size=len(out))
+    out[list(PROBABILITY_COLUMNS)] = probs
+    out["score"] = probs @ np.arange(4)
+    out["model"], out["setting"], out["parse_ok"] = "demo_text", "mock", True
+    out.loc[:, list(PREDICTION_COLUMNS)].to_csv(cfg.preds_dir / "demo_text.csv", index=False)
 
 
 # ---------------------------------------------------------------------------

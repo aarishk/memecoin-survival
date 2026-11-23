@@ -18,8 +18,9 @@ repo.
   `docs/tasks/AARISH.md`, `DHWANI.md` and `ARORA.md`, assigned to the right person, with labels
   `aarish` / `dhwani` / `arora`, plus `critical-path` on my items 2–4.
 
-**1. Read before doing anything else:** `CLAUDE.md`, `docs/PLAN.md`, `docs/PROF_FEEDBACK.md`,
-`docs/tasks/AARISH.md`, and the instructor's annotated outline in `docs/outline/`. Then tell me, in
+**1. Read before doing anything else:** `CLAUDE.md`, `docs/PLAN.md`, `docs/PROF_FEEDBACK.md`
+(both rounds of feedback), `docs/SYSTEM.md`, `docs/tasks/AARISH.md`, and the instructor's annotated
+outline in `docs/outline/`. Then tell me, in
 10 lines or fewer:
 - the revised design
 - my deliverables for today

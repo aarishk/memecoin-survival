@@ -60,3 +60,22 @@ such as "short, average, long".
 | 14 | 4 | "I don't really see the connection" (Shah et al. motivating Q2) | Agreed. Shah et al. compare fine-tuning with prompting, not finance-specific with general models. Cite it instead for fine-tuned (FinBERT, FinGPT-LoRA) vs prompted models, or drop it. | Arora |
 | 15 | 4 | "Interesting point" (applying Xu and Cohen's idea to survival) | No reply needed. | – |
 | 16 | 1 | "Can I share this with Prof. Chow-White?" | Team decision (see above). | Aarish |
+
+## Round 2: graded rubric (received Nov 22, 2026)
+
+| Criterion | Score | What he said | What we do | Owner |
+|---|---|---|---|---|
+| Project goal | 20 / 20 | Clear predictive task and baselines; "some terms get defined only later" | Already covered by round-1 row 1 and the presentation fixes | Dhwani |
+| Approach | 34 / 40 | (1) Discuss the **backtesting / information leakage** problem: a model trained in 2026 may already know whether a coin survived, so date the models. (2) Make clear how **ICL and RAG** let the model use the training data. (3) Add a **schematic diagram and/or toy example** of the whole system | (1) PLAN §5.1: every model's training data ends before Oct 15, 2024 (table of dates), plus a name-masking ablation. (2) and (3): `docs/SYSTEM.md` has a diagram and a toy example showing zero-shot, ICL and RAG prompts, the output probabilities and the C-index; put both in the slides | Arora (§5.1 runs), Dhwani (slides) |
+| Related course material | 20 / 20 | "Didn't need to compare so many things"; **"is section 4 AI-generated?"** | Condense it (round-1 row 12). Answer the AI question honestly (reply below), and add an AI-use statement to the final slides | Aarish (reply), all |
+| Related literature | 9 / 15 | "I think you misunderstood what survival analysis is. In any case, predicting time to survive is the more interesting problem" | The redesign (PLAN §3) plus survival-analysis and crypto dead-coin references (PLAN §10) | Aarish |
+
+### Reply to "Is section 4 AI-generated?"
+
+The team must agree on this and make sure it matches exactly what happened. Draft:
+
+> Yes. We used an AI assistant (Claude) to help draft and edit parts of the outline, including
+> Section 4, and to help write code for the project. We gave it the course schedule and slides, and
+> then checked each row against them ourselves. The project design and decisions are ours. We should
+> have said this in the outline. For the final project we will include a short statement of how we
+> used AI tools, and we're happy to follow any limits you'd like us to observe.

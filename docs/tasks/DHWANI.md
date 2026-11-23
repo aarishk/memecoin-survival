@@ -29,7 +29,10 @@
    - list the CV timing and the 17 features
    - show the dataset excerpt
    - condense the course material to one paragraph
-6. **Slides:** methods and data (Sat).
+6. **System diagram and toy example (Fri–Sat).** Turn `docs/SYSTEM.md` into one slide for the
+   diagram and one for the toy example, showing the zero-shot, ICL and RAG prompts and the C-index.
+   Oliver asked for this in round 2.
+7. **Slides:** methods and data (Sat).
 
 ```python
 # Dataset excerpt: three random coins from the cohort, with the baseline's inputs.

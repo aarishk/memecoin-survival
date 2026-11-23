@@ -8,6 +8,7 @@ Read these before changing anything:
 - `docs/PLAN.md`: revised study design, data contracts, week plan, checks, fallbacks
 - `docs/PROF_FEEDBACK.md`: every instructor comment and what we do about it
 - `docs/tasks/<NAME>.md`: each person's scope and acceptance checks
+- `docs/SYSTEM.md`: diagram and toy example of the whole system (for the slides)
 
 ## The study (revised after instructor feedback on Nov 21)
 
@@ -48,6 +49,9 @@ keeps trading, not only whether it is alive after a fixed two years.
 - Test-set coins never appear in training data, ICL examples or the RAG pool. Coins that share a
   website always stay in the same split.
 - The category cut-offs (3 and 12 months) are fixed. Never tune anything on the test set.
+- **Date every model.** Only use predictors whose training data ends before 2024-10-15 (PLAN §5.1).
+  Never use newer models (e.g. Qwen3, Llama 4, current chat assistants) to make predictions. Record
+  each model's revision, release date and data cutoff in `outputs/model_dates.md`.
 - Never invent data, counts or results. If a source fails or returns less than expected, report it and
   stop. Don't fill the gap.
 - The budget is zero, so use free tiers only: Colab T4, DEX Screener, the GeckoTerminal public API, the

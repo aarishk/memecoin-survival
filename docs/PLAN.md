@@ -149,6 +149,37 @@ The answer is one letter. Read the next-token probabilities of A, B, C and D and
 | Indicators + text | Rank-average of the Cox score and the best text model's score | Aarish |
 | Extensions, if time allows | FinMA-7B zero-shot (Colab). Llama-3.3-70B on the Groq free tier, which returns no probabilities, so ask for JSON probabilities for A–D that sum to 100 and parse them | Arora |
 
+### 5.1 Look-ahead leakage controls (round-2 feedback)
+
+Oliver: "If you ask a model trained in 2026 about memecoins from 2026, it may know whether the coin
+survived or not. Perhaps you can date the models you use."
+
+**Rule:** only use models whose training data ends before the follow-up starts (2024-10-15). Never
+use newer models (e.g. Qwen3, Llama 4, or any current chat assistant) as predictors.
+
+| Model | Release / data cutoff (from model cards) | Overlap with follow-up (Oct 15, 2024 – Nov 2026) |
+|---|---|---|
+| FinBERT (Araci, 2019) | 2019 | none |
+| FinGPT (Llama-2-7B base + FinGPT adapter) | Llama 2 pretraining data ends Sep 2022, tuning data Jul 2023; check the adapter's release date on its model card | none expected; record the adapter date |
+| FinMA-7B (LLaMA-1 base; PIXIU, 2023) | 2023 | none |
+| Qwen2.5-7B-Instruct | released Sep 19, 2024 (before t0) | none: it was released before follow-up began |
+| Llama-3.3-70B (Groq, extension) | pretraining data ends Dec 2023; released Dec 6, 2024 | possible at most for Oct 15 – Dec 6, 2024 during post-training; flag it in the report |
+| all-MiniLM-L6-v2 (RAG embeddings) | 2021 | none |
+
+Checks:
+- Record each model's exact Hugging Face revision, release date and stated data cutoff in
+  `outputs/model_dates.md`.
+- Run the name-masking ablation on the best LLM: the coin name and symbol are replaced by `[COIN]`
+  (`docs/SYSTEM.md`). It measures how much the model relies on prior knowledge of the coin name, the
+  "distraction effect" in Glasserman and Lin (2023).
+- Inputs are fixed at October 2024: the MemeChain market snapshot and saved websites.
+- Labels from 2025–26 reach models only through training coins (fine-tuning, ICL, RAG). Test coins
+  never do.
+
+### 5.2 System diagram and toy example
+
+See `docs/SYSTEM.md`. It goes into the slides (Oliver asked for it).
+
 ## 6. Evaluation and checks
 
 **Metrics**
@@ -171,7 +202,7 @@ The answer is one letter. Read the next-token probabilities of A, B, C and D and
 | Audit | 50 random coins (seed 42), split 17 / 17 / 16 across the team. Look each up by hand on DEX Screener or GeckoTerminal and record whether it agrees with our label and date. Report the agreement rate |
 | Sensitivity | Thresholds USD 50 / 500 and USD 250 / 2,500: report how the category counts and the main C-index change |
 | Splits | No website group in two splits; categories stratified; test ≈ 50% of website coins; val = 300; cut-offs never changed after seeing the test set |
-| Models | Identical prompts across models. Probabilities sum to 1. Parse failures counted. Seeds fixed. No test coin in ICL examples, the RAG pool or training data. Fine-tuning uses train only, with early stopping on val |
+| Models | Identical prompts across models. Probabilities sum to 1. Parse failures counted. Seeds fixed. No test coin in ICL examples, the RAG pool or training data. Fine-tuning uses train only, with early stopping on val. Every model's release date and data cutoff recorded in `outputs/model_dates.md`; none after 2024-10-15 except Llama-3.3, which is flagged. Name-masking ablation run on the best LLM |
 | Metrics | The C-index function matches `lifelines.utils.concordance_index` on toy data. Shuffled scores give C ≈ 0.5. Bootstraps are paired. The results table is regenerated from `outputs/predictions/` files only |
 | Reproducibility | `pytest -q` passes; `python run.py demo` runs end-to-end; notebooks run top to bottom |
 | Reporting | Every number on a slide traces to `outputs/results.csv`, `outputs/stage1/*` or `outputs/checks.md` |
@@ -186,8 +217,8 @@ building the survival labels and splits, the survival analysis, and integrating 
 | **Mon 23** | Run snapshot B. Send the replies to Oliver and ask for a meeting. Email the MemeChain authors. Merge the **shared scaffolding** by evening: data contracts, synthetic survival data in `demo.py`, `memesurv/survival.py` (C-index, bootstrap, Kaplan–Meier, Cox wrappers) and tests | Run the demo. Set up FinBERT as a 4-class model on synthetic data. Run the QLoRA smoke test on 20 examples on a T4 and time it | Run the demo. Build the multiple-choice prompt and the A–D letter-probability scoring in `prompts.py` / `lm.py`; test Qwen zero-shot on 50 synthetic coins |
 | **Tue 24** | Dune test on 100 coins: coverage and credits. **Decision point:** run the full query, or move to a fallback. GeckoTerminal collector with caching and resume | FinBERT training loop with early stopping on val C-index. FinGPT-LoRA training script | ICL example selection (2 per category, from train); RAG retrieval of the 5 nearest training websites |
 | **Wed 25** | Build `survival.csv`. Run the coverage report, the audit sheet and the website text extraction, and make the category-stratified splits. **Tag `labels-v1`.** Team checkpoint (30 min) | Audit 17 coins. Prepare the dataset excerpt (cell in `docs/tasks/DHWANI.md`) | Audit 17 coins. Dry run of every setting on 50 real coins once `labels-v1` exists |
-| **Thu 26** | Stage 1: Kaplan–Meier by chain and cohort, log-rank tests, the Cox model with CV C-index and the proportional-hazards check. Cox baseline predictions for Stage 2 | Real runs: FinBERT (train → val/test), FinGPT-LoRA training | Real runs: Qwen zero-shot, ICL and RAG, and FinGPT zero-shot on val and test |
-| **Fri 27** | Evaluation module: C-index with paired bootstraps, category metrics, 2-year AUROC, Indicators + text, sensitivity analysis. Audit 16 coins | FinGPT-LoRA predictions on val and test. Slides: add the instructor's presentation fixes (`PROF_FEEDBACK.md` rows 1–4, 6, 9, 12) | Groq Llama-3.3-70B, plus FinMA if time allows. Error analysis: 8 coins each of "lasted longer than predicted" and "failed sooner than predicted" for the best model |
+| **Thu 26** | Stage 1: Kaplan–Meier by chain and cohort, log-rank tests, the Cox model with CV C-index and the proportional-hazards check. Cox baseline predictions for Stage 2 | Real runs: FinBERT (train → val/test), FinGPT-LoRA training | Real runs: Qwen zero-shot, ICL and RAG, and FinGPT zero-shot on val and test. Fill in `outputs/model_dates.md` (§5.1) |
+| **Fri 27** | Evaluation module: C-index with paired bootstraps, category metrics, 2-year AUROC, Indicators + text, sensitivity analysis. Audit 16 coins | FinGPT-LoRA predictions on val and test. Slides: add the instructor's presentation fixes (`PROF_FEEDBACK.md` rows 1–4, 6, 9, 12), plus the system diagram and toy example from `docs/SYSTEM.md` | **Name-masking ablation** on the best LLM (§5.1). Groq Llama-3.3-70B, plus FinMA if time allows. Error analysis: 8 coins each of "lasted longer than predicted" and "failed sooner than predicted" for the best model |
 | **Sat 28** | Integration: merge all files in `outputs/predictions/`, run `03_results`, make figures and tables, write `outputs/checks.md` | Review the integration results; draft the slides for methods and data | Review the integration results; draft the slides for results and error analysis |
 | **Sun 29** | **Freeze.** Full checks from a clean run. Independent review pass. Tag `results-v1`. | Final check of the slides against `results.csv` | Final check of the slides against `results.csv` |
 
@@ -214,3 +245,21 @@ Dec 1–6 is for slides, rehearsal and buffer. Presentations are on Dec 7 or Dec
   this is a Day 1 task for Aarish.
 - **Secrets:** `GROQ_API_KEY`, `DUNE_API_KEY` and `GH_TOKEN` go in Colab Secrets or the local
   environment, never in the repo.
+
+## 10. Literature to add for the final presentation (round-2 feedback: Related Literature 9/15)
+
+Oliver: "I think you misunderstood what survival analysis is." Ground the methods in the standard
+survival-analysis references and in prior work on crypto "dead coins". Verify every entry before
+citing it.
+
+| Topic | Reference |
+|---|---|
+| Survival analysis | Kaplan, E. L., and Meier, P. (1958). Nonparametric estimation from incomplete observations. *JASA*, 53(282). |
+| Survival analysis | Cox, D. R. (1972). Regression models and life-tables. *JRSS Series B*, 34(2). |
+| Survival analysis | Harrell, F. E., et al. (1982). Evaluating the yield of medical tests. *JAMA*, 247(18). This is the C-index. |
+| Crypto lifetimes | Gatabazi, P., Kabera, G., Mba, J. C., Pindza, E., and Melesse, S. F. (2022). Cryptocurrencies and tokens lifetime analysis from 2009 to 2021. *Economies*, 10(3), 60. Uses Kaplan–Meier and Cox models on coin lifetimes; the closest prior survival analysis. |
+| Crypto lifetimes | Fantazzini, D. (2022). Crypto coins and credit risk: Modelling and forecasting their probability of death. *Journal of Risk and Financial Management*, 15(7), 304. Compares definitions of a "dead coin". |
+| Crypto lifetimes | Feder, A., et al. (2018). The rise and fall of cryptocurrencies. *WEIS 2018*. The first formal definition of a dead coin. |
+| Look-ahead bias | Glasserman, P., and Lin, C. (2023). Assessing look-ahead bias in stock return predictions generated by GPT sentiment analysis. arXiv:2309.17322. Covers look-ahead bias, the distraction effect, and anonymization, which is the basis for our name masking. |
+| Look-ahead bias | Sarkar and Vafa (2024), on lookahead bias in pretrained language models, and the ChronoBERT / ChronoGPT paper (arXiv:2502.21206), which trains chronologically consistent LLMs. Related work on dating models; confirm the full citations. |
+

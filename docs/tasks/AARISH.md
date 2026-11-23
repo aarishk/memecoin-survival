@@ -8,7 +8,8 @@ checkpoint**.
 
 1. **Day 1 admin**
    - Run DEX Screener snapshot B (notebook 01, the second-check cell).
-   - Send the replies in `docs/PROF_FEEDBACK.md` to Oliver and ask for a short meeting.
+   - Send the replies in `docs/PROF_FEEDBACK.md` to Oliver (rounds 1 and 2, including the honest
+     answer about AI use, once the team agrees on its wording) and ask for a short meeting.
    - Email the MemeChain authors asking for their transaction timestamps (October 2024 – January
      2025).
    - Share the `project_data` Drive folder with the team.
@@ -44,6 +45,8 @@ checkpoint**.
    - Category metrics, the 2-year AUROC and Indicators + text.
    - Results table and figures, plus `outputs/checks.md`.
 7. **Freeze (Sun)**
+   - Make sure the final slides include the survival-analysis references in PLAN §10 and an AI-use
+     statement.
    - A clean run of all checks.
    - An independent review pass.
    - Tag `results-v1`.

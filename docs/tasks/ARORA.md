@@ -17,13 +17,18 @@
    - Qwen2.5-7B-Instruct in 4-bit: zero-shot, ICL and RAG.
    - FinGPT zero-shot: the course notebook model, with the same prompt.
    - Run on the val and test splits.
-5. **Extensions (Fri)**
+5. **Look-ahead controls (Thu–Fri; Oliver's round-2 comment, PLAN §5.1)**
+   - Fill in `outputs/model_dates.md` with each model's Hugging Face revision, release date and
+     stated data cutoff, including the FinGPT adapter's date.
+   - Run the **name-masking ablation** on the best LLM: replace the coin name and symbol with
+     `[COIN]` in the prompt and the website text, rerun on test, and report the change in C-index.
+6. **Extensions (Fri)**
    - Llama-3.3-70B on the Groq free tier. It returns no probabilities, so ask for JSON probabilities
      for A–D that sum to 100, then parse and normalize them.
    - FinMA-7B zero-shot if time allows.
    - Error analysis for the best text model: 8 coins that lasted longer than predicted and 8 that
      failed sooner than predicted, with their website text.
-6. **Slides:** results and error analysis (Sat).
+7. **Slides:** results, error analysis and the look-ahead controls (Sat).
    - Rows 7, 11 and 14 in `docs/PROF_FEEDBACK.md`: call it RAG in Q3; add the model-to-question
      mapping; tie Shah et al. to the fine-tuned vs prompted comparison.
 

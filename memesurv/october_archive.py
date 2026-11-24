@@ -70,8 +70,10 @@ class Wayback:
         self.next_request = time.monotonic() + self.gap
         response = self.session.get(url, timeout=14, allow_redirects=False, **kwargs)
         if response.status_code == 429:
+            retry_after = response.headers.get("Retry-After")
             response.close()
-            raise RuntimeError("Wayback rate limit reached; resume later from the journal.")
+            detail = f" Retry-After: {retry_after}." if retry_after else ""
+            raise RuntimeError(f"Wayback rate limit reached.{detail} Resume later from the journal.")
         return response
 
     def capture(self, url: str) -> dict:
@@ -327,7 +329,8 @@ def stage(cfg: Config, previous: Path) -> dict:
     return metadata
 
 
-def run(cfg, previous, source_cache, positive_gate=False, limit=None, retry_errors=False, common_crawl=False):
+def run(cfg, previous, source_cache, positive_gate=False, limit=None, retry_errors=False, common_crawl=False,
+        wayback_gap=2.0):
     frame = ranked_candidates(candidates(previous, source_cache), positive_gate, cfg.seed)
     name = "positive_gate" if positive_gate else "all_candidates"
     if common_crawl:
@@ -345,7 +348,8 @@ def run(cfg, previous, source_cache, positive_gate=False, limit=None, retry_erro
         rows = pd.concat([previous_rows[~previous_rows["token_id"].isin(recovered["token_id"])], recovered],
                          ignore_index=True)
     else:
-        rows = collect(frame, cfg.cache("wayback_url_journal.jsonl"), limit=limit, retry_errors=retry_errors)
+        rows = collect(frame, cfg.cache("wayback_url_journal.jsonl"), Wayback(gap=wayback_gap),
+                       limit=limit, retry_errors=retry_errors)
     rows.to_parquet(cfg.cache(f"{name}_archive_rows.parquet"), index=False)
     coverage = rows.groupby(["survive", "status"]).size().rename("coins").reset_index()
     coverage.to_csv(cfg.out_dir / f"{name}_archive_coverage.csv", index=False)
@@ -371,10 +375,13 @@ if __name__ == "__main__":
     p.add_argument("--positive-gate", action="store_true")
     p.add_argument("--limit", type=int)
     p.add_argument("--retry-errors", action="store_true", help="Retry transient errors in a separate invocation.")
+    p.add_argument("--wayback-gap", type=float, default=2., help="Minimum seconds between Wayback requests (at least 2).")
     p.add_argument("--common-crawl", action="store_true", help="Try the October Common Crawl on unresolved URLs.")
     p.add_argument("--prefetch", action="store_true", help="Warm the Common Crawl fallback during Wayback collection.")
     p.add_argument("--stage", action="store_true", help="Freeze the verified model split after a complete collection.")
     args = p.parse_args()
+    if not np.isfinite(args.wayback_gap) or args.wayback_gap < 2:
+        p.error("--wayback-gap must be at least 2 seconds.")
     if args.root.resolve() == args.previous.resolve():
         p.error("Use a new root; do not change the provisional website split or outputs.")
     if args.prefetch:
@@ -385,4 +392,4 @@ if __name__ == "__main__":
         stage(Config(args.root), args.previous)
     else:
         run(Config(args.root), args.previous, args.source_cache, args.positive_gate, args.limit,
-            args.retry_errors, args.common_crawl)
+            args.retry_errors, args.common_crawl, args.wayback_gap)

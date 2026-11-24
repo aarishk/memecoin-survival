@@ -59,7 +59,9 @@ collection uses the same rules regardless of outcome for every website candidate
 case-control sample. Archive availability is an extra eligibility criterion; compare coverage
 by chain and label before generalizing and do not extrapolate AP to the full cohort. The journal
 is append-only and resumes by URL. A transport error is not evidence a page is missing;
-`--retry-errors` retries transient failures. Only October UTC replay metadata, same project host,
+`--retry-errors` retries transient failures. On a Wayback rate limit, the process stops
+and reports `Retry-After` if present; after cooldown, `--wayback-gap 4` resumes more slowly.
+Only October UTC replay metadata, same project host,
 readable archived text, and a project name or ticker match are accepted. The capture manifest
 retains source URL, actual replay URL and date, and both hashes. No project website is opened live.
 

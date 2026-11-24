@@ -74,6 +74,13 @@ def test_archive_checks_actual_replay_timestamp_and_does_not_visit_live_urls():
     assert len(result["html_sha256"]) == len(result["text_sha256"]) == 64
 
 
+def test_wayback_rate_limit_stops_and_preserves_retry_after():
+    session = Session(Response(429, headers={"Retry-After": "60"}))
+    with pytest.raises(RuntimeError, match="Retry-After: 60"):
+        A.Wayback(session, gap=0).capture(URL)
+    assert session.urls == [A.INDEX]
+
+
 def test_collection_resumes_at_url_level_but_checks_project_identity_per_coin(tmp_path, monkeypatch):
     frame = pd.DataFrame({"token_id": ["a", "b"], "website": URL, "name": ["Project Pebble", "Other"], "symbol": ""})
     stub = A.Wayback(gap=0)

@@ -1,0 +1,240 @@
+"""Offline checks for the separated fixed-horizon and observed-pool studies."""
+import json
+from pathlib import Path
+from zipfile import ZipFile, ZipInfo
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from memesurv import fixed_horizon as H, fixed_horizon_models as M, pool_duration as D
+from memesurv.config import Config
+
+
+def write_journal(path, cohort, values, when):
+    with path.open("w") as stream:
+        for offset in range(0, len(cohort), 10):
+            chunk = cohort.iloc[offset:offset + 10]
+            pairs = [{"baseToken": {"address": addr}, "pairAddress": "pool" + addr, "dexId": "mock",
+                      "volume": {"h24": volume}, "liquidity": {"usd": 2000}}
+                     for addr, volume in zip(chunk["match_address"], values[offset:offset + 10])]
+            stream.write(json.dumps({"kind": "batch", "chain": "base", "addresses": chunk["match_address"].tolist(),
+                                     "pairs": pairs, "time": when}) + "\n")
+
+
+@pytest.fixture
+def prepared(tmp_path):
+    source = tmp_path / "original"
+    source.mkdir()
+    addresses = [f"0x{i:04x}" for i in range(80)]
+    master = pd.DataFrame({"token_id": ["base:" + a for a in addresses], "chain": "base",
+                           "match_address": addresses, "active_2024": True, "domain": [f"site{i // 2}" for i in range(80)],
+                           "name": "Test Coin", "symbol": "TST", "created": pd.Timestamp("2023-01-01"),
+                           "age_days": 100., "market_cap": np.arange(80) * 50, "volume": np.arange(80),
+                           "domain_expiry": pd.Timestamp("2025-01-01"), "registrar": "Test",
+                           **{name: True for name in ("has_logo", "has_website", "has_html", "has_twitter",
+                                                      "has_telegram", "has_discord")}})
+    master.loc[0, "created"] = pd.Timestamp("2024-10-20")
+    text = pd.DataFrame({"token_id": master["token_id"], "readable": True, "text_hash": [f"hash{i}" for i in range(80)],
+                         "text": ["test coin bright pink site" if i % 3 else "test coin purple group" for i in range(80)]})
+    master.to_parquet(source / "master.parquet", index=False)
+    text.to_parquet(source / "website_text.parquet", index=False)
+    a, b = source / "dex_a.jsonl", tmp_path / "dex_b.jsonl"
+    write_journal(a, master, [150 if i % 3 else 20 for i in range(80)], 1794790000)
+    write_journal(b, master, [150 if i % 4 else 20 for i in range(80)], 1795390000)
+    replay, _ = H.read_snapshot(a, master)
+    replay.to_parquet(source / "dex_a_pairs.parquet", index=False)
+    cfg = Config(tmp_path / "new", val_size=20, n_boot=30)
+    H.prepare(cfg, source, b)
+    return cfg, source
+
+
+def test_replay_requires_every_cohort_address(tmp_path):
+    cohort = pd.DataFrame({"chain": ["base", "base"], "match_address": ["a", "b"]})
+    log = tmp_path / "journal.jsonl"
+    write_journal(log, cohort.iloc[:1], [150], 10)
+    with pytest.raises(ValueError, match="not recorded"):
+        H.read_snapshot(log, cohort)
+
+
+def test_prepare_validates_status_and_keeps_original_directory(prepared):
+    cfg, source = prepared
+    labels = pd.read_parquet(cfg.cache("labels.parquet"))
+    assert labels["survive"].eq((labels["alive_a"] & labels["alive_b"]).astype(int)).all()
+    assert labels["survive"].sum() == sum(i % 3 != 0 and i % 4 != 0 for i in range(80))
+    assert labels["both_250_2500"].sum() == 0
+    assert not (source / "dex_b_pairs.parquet").exists()
+    assert not (source / "splits.csv").exists()
+    assert len(pd.read_csv(cfg.out_dir / "manual_audit.csv")) == 50
+    split = H.load_splits(cfg)
+    assert split["split"].value_counts().to_dict() == {"test": 40, "train": 20, "val": 20}
+    assert split.groupby("site_group")["split"].nunique().eq(1).all()
+    assert pd.read_parquet(cfg.cache("features.parquet")).loc[0, "age_missing"] == 1
+    assert len(H.text_frame(cfg)) == 80
+
+
+def test_evaluation_reports_pending_then_pairs_complete_model_rows(prepared):
+    cfg, _ = prepared
+    (cfg.out_dir / "html_provenance.json").write_text(json.dumps({
+        "capture_evidence": "Synthetic fixture", "text_cache_sha256": H.sha256(cfg.cache("website_text.parquet"))}))
+    H.october_baseline(cfg)
+    strict = pd.read_csv(cfg.out_dir / "stage1" / "october_indicators_cv.csv", keep_default_na=False)
+    assert strict.loc[0, "features"].split(";") == H.OCTOBER_FEATURES
+    oof = pd.read_csv(cfg.cache("october_baseline_oof.csv"))
+    assert oof["token_id"].is_unique and set(oof["fold"]) == set(range(1, 6))
+    assert oof.groupby("group")["fold"].nunique().eq(1).all()
+    H.baseline(cfg)
+    cpu = H.evaluate(cfg)
+    assert cpu.loc[cpu["question"].eq("Q2"), "status"].ne("available").all()
+    assert cpu.loc[cpu["question"].eq("Q1 benchmark"), "status"].eq("available").all()
+    source = pd.read_csv(cfg.preds_dir / "tfidf_text.csv")
+    for name in (*M.RUNS, "finbert"):
+        frame = source.copy()
+        frame["parse_ok"] = True
+        if name == "qwen_icl":
+            idx = frame.index[frame["split"].eq("test")][0]
+            frame.loc[idx, ["parse_ok", "score"]] = [False, np.nan]
+        frame.to_csv(cfg.preds_dir / f"{name}.csv", index=False)
+    real = H.evaluate(cfg)
+    assert real["status"].eq("available").all()
+    assert real["n_test"].eq(39).all() and real["n_expected_test"].eq(40).all()
+    metrics = pd.read_csv(cfg.out_dir / "model_metrics.csv").set_index("model")
+    assert metrics.loc["qwen_icl", "n_parse_failed"] == 1
+    assert (real["difference_lo"] <= real["difference_hi"]).all()
+    selected = (cfg.out_dir / "selected_prompted_model.txt").read_text().strip()
+    masked = cfg.root / "masked" / "outputs" / "predictions"
+    masked.mkdir(parents=True)
+    source.assign(parse_ok=True, score=1 - source["score"]).to_csv(masked / f"{selected}.csv", index=False)
+    H.evaluate(cfg)
+    assert pd.read_csv(cfg.out_dir / "name_masking.csv")["n_test"].eq(39).all()
+    source.iloc[1:].to_csv(cfg.preds_dir / "qwen_icl.csv", index=False)
+    with pytest.raises(ValueError, match="every fixed val/test coin"):
+        H.evaluate(cfg)
+
+
+def test_duration_requires_observed_baseline_and_detects_confirmation_day():
+    days = list(range(D.START, D.END + D.DAY, D.DAY))
+    complete = dict.fromkeys(days, 0.)
+    assert D.measure_pool(complete) == ("below threshold in entry week", None, False)
+    complete[days[0]] = 100.
+    assert D.measure_pool(complete) == ("eligible", 30, True)
+    # A late recovery doesn't un-trigger the first observed 30-day spell.
+    complete[days[-1]] = 100.
+    assert D.measure_pool(complete) == ("eligible", 30, True)
+    for day in days[7::15]:
+        complete[day] = 100.
+    assert D.measure_pool(complete) == ("eligible", (D.END - D.ENTRY) // D.DAY, False)
+    incomplete = {k: v for k, v in complete.items() if k != days[8]}
+    assert D.measure_pool(incomplete) == ("incomplete daily history", None, False)
+
+
+def test_duration_report_does_not_claim_median_below_coverage_floor(tmp_path, monkeypatch):
+    cfg = Config(tmp_path)
+    pools = pd.DataFrame([(c, f"pool{i}") for c in D.NETWORKS for i in range(16)],
+                         columns=["chain", "pair_address"])
+    for tag in ("a", "b"):
+        pools.to_parquet(cfg.cache(f"dex_{tag}_pairs.parquet"), index=False)
+    assert len(D.sample_pools(pools, 42)) == 60
+    assert len(D.sample_pools(pd.concat([pools, pools]), 42)) == 60
+    monkeypatch.setattr(D.GeckoTerminal, "pool_volumes", lambda *args: {})
+    assert D.run(cfg)["median_days"] is None
+    assert not (cfg.out_dir / "stage1" / "pool_duration_curve.csv").exists()
+
+
+def test_pinned_run_leaves_ablation_outside_the_core_folder(prepared, monkeypatch):
+    cfg, _ = prepared
+    import torch
+
+    (cfg.out_dir / "html_provenance.json").write_text(json.dumps({
+        "capture_evidence": "Synthetic fixture", "text_cache_sha256": H.sha256(cfg.cache("website_text.parquet"))}))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    frame = M.mask_names(H.text_frame(cfg))
+    assert frame["name"].eq("[COIN]").all() and frame["symbol"].eq("").all()
+    assert not frame["text"].str.contains("test coin", case=False).any()
+
+    def fake_runner(cfg, frame, model, mode, cache_suffix, retriever_revision, limit):
+        assert model == "qwen" and mode == "rag"
+        assert cfg.models["qwen"]["revision"] == M.REVISIONS["qwen"]["revision"]
+        assert retriever_revision == M.EMBEDDING_REVISION
+        assert len(cache_suffix) > 1
+        return cfg.root, cache_suffix
+
+    monkeypatch.setattr(M, "run_lm", fake_runner)
+    root, orig = M.run(cfg, "qwen_rag")
+    masked_root, mask_tag = M.run(cfg, "qwen_rag", masked=True)
+    assert root == cfg.root and masked_root == cfg.root / "masked" and orig != mask_tag
+
+
+def test_october_provenance_gate_blocks_post_october_text(prepared, tmp_path):
+    cfg, _ = prepared
+    path = tmp_path / "html.zip"
+    with ZipFile(path, "w") as bundle:
+        bundle.writestr(ZipInfo("site.html", (2024, 11, 19, 0, 0, 0)), "<p>Test</p>")
+        bundle.writestr(ZipInfo("original.html", (2024, 10, 15, 0, 0, 0)), "<p>Test</p>")
+    audit = H.audit_html_archive(path)
+    assert audit["member_dates"] == {"2024-10-15": 1, "2024-11-19": 1}
+    assert audit["all_member_mtimes_by_october"] is False
+    (cfg.out_dir / "html_provenance.json").write_text(json.dumps(audit))
+    for run_step in (H.baseline, H.evaluate, lambda cfg: M.run(cfg, "finbert")):
+        with pytest.raises(ValueError, match="not cleared"):
+            run_step(cfg)
+
+
+def test_project_subdomain_kept_together_even_when_text_differs():
+    assert H.site_group("project.gitbook.io", "a") == H.site_group("project.gitbook.io", "b")
+    assert H.site_group("project.gitbook.io", "a") != H.site_group("another.gitbook.io", "a")
+    assert H.site_group("gitbook.io", "a") != H.site_group("gitbook.io", "b")
+
+
+def test_colab_notebook_is_tokenless_and_runs_all_core_models():
+    path = Path(__file__).resolve().parents[1] / "notebooks/04_fixed_horizon_colab.ipynb"
+    cells = json.loads(path.read_text())["cells"]
+    code = "".join(next(cell["source"] for cell in cells if cell["cell_type"] == "code"))
+    compile(code, str(path), "exec")
+    assert all(name in code for name in M.RUNS)
+    assert "GH_TOKEN" not in code and "DUNE_API_KEY" not in code
+
+
+def test_optional_mlx_path_matches_last_token_logits():
+    mx = pytest.importorskip("mlx.core")
+    qwen = pytest.importorskip("mlx_lm.models.qwen2")
+    from memesurv.local_mlx import MLXYesNoScorer
+
+    model = qwen.Model(qwen.ModelArgs(model_type="qwen2", hidden_size=32, num_hidden_layers=1,
+                                     intermediate_size=64, num_attention_heads=2, num_key_value_heads=2,
+                                     rms_norm_eps=1e-6, vocab_size=16, max_position_embeddings=64))
+    scorer = MLXYesNoScorer.__new__(MLXYesNoScorer)
+    scorer.mx, scorer.model = mx, model
+    scorer.yes_ids, scorer.no_ids = [2, 3], [4, 5]
+    ids = mx.array([[1, 8, 3]])
+    scorer._fit_prompt = lambda _: {"input_ids": ids}
+    score, mass, size = scorer.score(None)
+    expected = mx.softmax(model(ids)[0, -1])
+    y, n = expected[mx.array([2, 3])].sum().item(), expected[mx.array([4, 5])].sum().item()
+    assert score == pytest.approx(y / (y + n)) and mass == pytest.approx(y + n) and size == 3
+
+
+def test_optional_mlx_adapter_merge_matches_lora_rule(tmp_path):
+    mx = pytest.importorskip("mlx.core")
+    nn = pytest.importorskip("mlx.nn")
+    import torch
+    from types import SimpleNamespace
+    from memesurv.local_mlx import merge_fingpt
+
+    targets = ["q_proj", "k_proj", "v_proj"]
+    projections = nn.Module()
+    weights = {}
+    for name in targets:
+        linear = nn.Linear(2, 2, bias=False)
+        linear.weight = mx.zeros((2, 2))
+        setattr(projections, name, linear)
+        key = f"base_model.model.model.layers.0.self_attn.{name}.lora_"
+        weights[key + "A.weight"] = torch.tensor([[1., 2.]])
+        weights[key + "B.weight"] = torch.tensor([[3.], [4.]])
+    torch.save(weights, tmp_path / "adapter_model.bin")
+    (tmp_path / "adapter_config.json").write_text(json.dumps({
+        "peft_type": "LORA", "target_modules": targets, "bias": "none",
+        "fan_in_fan_out": False, "r": 1, "lora_alpha": 2}))
+    merge_fingpt(SimpleNamespace(layers=[SimpleNamespace(self_attn=projections)]), tmp_path)
+    for name in targets:
+        np.testing.assert_array_equal(np.array(getattr(projections, name).weight), [[6, 12], [8, 16]])

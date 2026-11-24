@@ -1,6 +1,9 @@
 # Predicting meme coin survival with financial LLMs
 
-> **Build-week status:** the shared scaffolding runs on synthetic data. Real survival labels, Stage 1 analysis and the four-category text model runners are tracked separately. Start with `AGENTS.md` and `docs/PLAN.md`.
+> **Build-week analysis:** see [`docs/FIXED_HORIZON.md`](docs/FIXED_HORIZON.md) for the two-snapshot
+> November-status experiment and the separate, shorter pool-duration study. The full-cohort
+> exact-date design in `docs/PLAN.md` remains separate. October-only claims about website text
+> are blocked pending capture-date verification.
 
 Course project question: how long do the meme coins trading in October 2024 keep trading,
 and does saved website text improve on the October 2024 market and site indicators?

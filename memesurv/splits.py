@@ -21,9 +21,9 @@ GENERIC_HOSTS = ("linktr.ee", "t.me", "twitter.com", "x.com", "github.io", "verc
 
 
 def site_group(domain: str, text_hash: str) -> str:
-    """Group id: the site's domain, unless it is a shared host or missing."""
+    """Group by domain, including project subdomains on multi-tenant hosts."""
     d = (domain or "").lower()
-    if not d or any(d == h or d.endswith("." + h) for h in GENERIC_HOSTS):
+    if not d or d in GENERIC_HOSTS:
         return "hash:" + text_hash
     return "dom:" + d
 

@@ -17,11 +17,13 @@ from .features import BINARY, CATEGORICAL, FEATURES, NUMERIC
 from .survival import END_DATE, PREDICTION_COLUMNS, PROBABILITY_COLUMNS, cox_probabilities, cox_scores, fit_cox
 
 
-def make_model(kind: str = "logreg", seed: int = 42) -> Pipeline:
+def make_model(kind: str = "logreg", seed: int = 42, *, features=FEATURES) -> Pipeline:
     pre = ColumnTransformer([
-        ("num", Pipeline([("imp", SimpleImputer(strategy="median")), ("sc", StandardScaler())]), NUMERIC),
-        ("bin", "passthrough", BINARY),
-        ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), CATEGORICAL),
+        ("num", Pipeline([("imp", SimpleImputer(strategy="median")), ("sc", StandardScaler())]),
+         [col for col in NUMERIC if col in features]),
+        ("bin", "passthrough", [col for col in BINARY if col in features]),
+        ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False),
+         [col for col in CATEGORICAL if col in features]),
     ])
     if kind == "logreg":
         clf = LogisticRegression(C=1.0, class_weight="balanced", max_iter=3000)

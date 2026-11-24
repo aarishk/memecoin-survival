@@ -42,7 +42,7 @@ class YesNoScorer:
     def __init__(self, model_id: str, adapter_id: str | None = None, style: str = "chat",
                  revision: str | None = None, tokenizer_fallback: str | None = None,
                  four_bit: bool | None = None, max_prompt_tokens: int = 3500,
-                 adapter_revision: str | None = None, **_):
+                 adapter_revision: str | None = None, device_map=None, use_safetensors=None, **_):
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -59,11 +59,13 @@ class YesNoScorer:
         cuda = torch.cuda.is_available()
         four_bit = cuda if four_bit is None else four_bit
         kwargs = {"revision": revision}
+        if use_safetensors is not None:
+            kwargs["use_safetensors"] = use_safetensors
         if four_bit:                                   # fits a 7B model on a free Colab T4
             from transformers import BitsAndBytesConfig
             kwargs["quantization_config"] = BitsAndBytesConfig(
                 load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.float16)
-            kwargs["device_map"] = "auto"
+            kwargs["device_map"] = "auto" if device_map is None else device_map
             self.model = AutoModelForCausalLM.from_pretrained(model_id, **kwargs)
         elif cuda:
             try:

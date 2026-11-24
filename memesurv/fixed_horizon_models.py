@@ -25,6 +25,39 @@ REVISIONS = {
 EMBEDDING_REVISION = "ea78891063587eb050ed4166b20062eaf978037c"
 RUNS = {"qwen_zero": ("qwen", "zero"), "qwen_icl": ("qwen", "icl"), "qwen_rag": ("qwen", "rag"),
         "fingpt_zero": ("fingpt", "zero")}
+BACKENDS = ("cuda", "mlx", "rocm")
+
+
+def validate_backend(torch, backend):
+    hip = getattr(torch.version, "hip", None)
+    if backend in ("cuda", "rocm") and not torch.cuda.is_available():
+        raise RuntimeError(f"{backend.upper()} GPU is unavailable. Use --backend mlx on Apple Silicon.")
+    if backend == "rocm" and not hip:
+        raise RuntimeError("This PyTorch install is not built for ROCm.")
+    if backend == "cuda" and hip:
+        raise RuntimeError("This PyTorch install uses ROCm; pass --backend rocm.")
+
+
+def rocm_preflight():
+    """Exercise the AMD NF4 GPU kernel before downloading any model weights."""
+    import torch
+
+    validate_backend(torch, "rocm")
+    from bitsandbytes import __version__ as bnb_version
+    from bitsandbytes.nn import Linear4bit
+
+    gpu = torch.cuda.get_device_properties(0)
+    if gpu.total_memory < 10 * 2**30:
+        raise RuntimeError(f"{gpu.name} has under 10 GiB of VRAM; pick the discrete AMD GPU.")
+    with torch.inference_mode():
+        layer = Linear4bit(64, 64, bias=False, compute_dtype=torch.float16, quant_type="nf4").to("cuda:0")
+        x = torch.ones((32, 64), dtype=torch.float16, device="cuda:0")
+        y = layer(x)
+        torch.cuda.synchronize()
+        if not y.is_cuda or not torch.isfinite(y).all().item():
+            raise RuntimeError("ROCm NF4 test did not produce finite GPU scores.")
+    return {"gpu": gpu.name, "vram_gib": round(gpu.total_memory / 2**30, 2), "torch": str(torch.__version__),
+            "hip": str(torch.version.hip), "bitsandbytes": bnb_version, "nf4_gpu": True}
 
 
 def mask_names(frame):
@@ -67,8 +100,8 @@ def run(cfg: Config, name: str, masked=False, limit=None, backend="cuda", name_o
             raise ValueError("Masking requires a complete prompted model run.")
         frame = mask_names(frame)
     import torch
-    if name in RUNS and backend == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError("CUDA is unavailable. Use --backend mlx on Apple Silicon or a CUDA GPU.")
+    if name in RUNS:
+        validate_backend(torch, backend)
     for model, settings in REVISIONS.items():
         cfg.models[model].update(settings)
     if name == "finbert":
@@ -80,6 +113,10 @@ def run(cfg: Config, name: str, masked=False, limit=None, backend="cuda", name_o
         return run_finbert(cfg, frame, selection=average_precision_score)
 
     model, mode = RUNS[name]
+    if backend == "rocm":
+        # ROCm exposes GPU devices through torch.cuda. Force the entire 4-bit
+        # model onto the first visible AMD GPU rather than silently offload.
+        cfg.models[model].update(four_bit=True, device_map={"": 0}, use_safetensors=True)
     # Resume only against the same data and model revisions. Limit/masking
     # outputs are separate from the full Q1–Q3 inputs.
     spec = json.dumps({"models": cfg.models[model], "embedding": EMBEDDING_REVISION, "seed": cfg.seed,
@@ -114,6 +151,10 @@ def run_suite(cfg: Config, backend="mlx"):
     require_october_html(cfg)
     rows = text_frame(cfg).set_index("token_id").sort_index()
     expected = rows.loc[rows["split"].isin(["val", "test"]), "split"]
+    marker = cfg.out_dir / "prompted_backend.txt"
+    if marker.is_file() and marker.read_text().strip() != backend:
+        raise ValueError("Use a new run root to switch the prompted backend; don't mix its predictions.")
+    marker.write_text(backend + "\n")
     if not all((cfg.preds_dir / f"{n}.csv").is_file() for n in ("indicators", "tfidf_text")):
         baseline(cfg)
     for n in ("indicators", "tfidf_text"):
@@ -143,14 +184,18 @@ def run_suite(cfg: Config, backend="mlx"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("name", choices=[*RUNS, "finbert", "suite"])
-    parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument("name", choices=[*RUNS, "finbert", "suite", "rocm-preflight"])
+    parser.add_argument("--root", type=Path)
     parser.add_argument("--mask", action="store_true")
     parser.add_argument("--name-only", action="store_true", help="Run the Q1 body-withheld comparison separately.")
     parser.add_argument("--limit", type=int)
-    parser.add_argument("--backend", choices=["cuda", "mlx"], default="cuda")
+    parser.add_argument("--backend", choices=BACKENDS, default="cuda")
     args = parser.parse_args()
-    if args.name == "suite":
+    if args.name == "rocm-preflight":
+        print(json.dumps(rocm_preflight(), indent=2))
+    elif args.root is None:
+        parser.error("--root is required for model runs.")
+    elif args.name == "suite":
         if args.limit or args.mask or args.name_only:
             parser.error("Use individual model commands for limits or ablations.")
         run_suite(Config(args.root), backend=args.backend)

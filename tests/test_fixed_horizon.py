@@ -234,6 +234,22 @@ def test_suite_selects_before_controls_and_resumes_complete_files(prepared, monk
     assert (cfg.out_dir / "website_body_ablation.csv").is_file()
     M.run_suite(cfg)
     assert len(completed) == 7
+    with pytest.raises(ValueError, match="don't mix"):
+        M.run_suite(cfg, backend="rocm")
+
+
+def test_rocm_backend_rejects_incompatible_pytorch():
+    from types import SimpleNamespace
+
+    has_gpu = SimpleNamespace(is_available=lambda: True)
+    amd = SimpleNamespace(version=SimpleNamespace(hip="7.2"), cuda=has_gpu)
+    nvidia = SimpleNamespace(version=SimpleNamespace(hip=None), cuda=has_gpu)
+    M.validate_backend(amd, "rocm")
+    M.validate_backend(nvidia, "cuda")
+    with pytest.raises(RuntimeError, match="not built for ROCm"):
+        M.validate_backend(nvidia, "rocm")
+    with pytest.raises(RuntimeError, match="pass --backend rocm"):
+        M.validate_backend(amd, "cuda")
 
 
 def test_october_provenance_gate_blocks_post_october_text(prepared, tmp_path):

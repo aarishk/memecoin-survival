@@ -62,6 +62,9 @@ def require_october_html(cfg: Config) -> None:
                         ("labels_sha256", "labels.parquet")):
         if field in record and record[field] != sha256(cfg.cache(name)):
             raise ValueError(f"The approved archive input {name} changed after validation.")
+    if ("archive_policy_sha256" in record
+            and record["archive_policy_sha256"] != sha256(cfg.out_dir / "archive_policy.json")):
+        raise ValueError("The verified archive collection policy changed after validation.")
 
 
 def read_snapshot(path: Path, cohort: pd.DataFrame) -> tuple[pd.DataFrame, tuple[pd.Timestamp, pd.Timestamp]]:

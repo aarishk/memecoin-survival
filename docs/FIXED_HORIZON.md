@@ -71,6 +71,21 @@ the exact archive response URL and WARC timestamp, and uses the same text criter
 run time, a separate `--prefetch` invocation can warm that cache while the main Wayback job
 runs; the final `--common-crawl` pass still prefers validated Wayback text uniformly.
 
+If a broad Wayback pass cannot finish, use completed Common Crawl coverage for the full
+candidate frame and an initial, fully checked Wayback tranche. Choose the tranche length
+from completed request progress, before any model runs. Record the seed-ordered URL list
+and policy hash. Do not let extra URLs from the positive-only pilot count as Wayback checks
+outside the tranche: this would give one outcome class more chances to supply usable text.
+
+```bash
+python -m memesurv.october_archive --root "$VERIFIED_ROOT" --previous "$RUN_ROOT" \
+  --source-cache "$ORIGINAL_PROJECT_DATA/cache" --finish-common-crawl
+python -m memesurv.october_archive --root "$VERIFIED_ROOT" --previous "$RUN_ROOT" \
+  --source-cache "$ORIGINAL_PROJECT_DATA/cache" --bounded-wayback 1500
+```
+
+Continue with `--stage` only after the merge passes the usual positive-site coverage floor.
+
 Before models score any coins, staging freezes positive-site floors of 20 train, 10 validation,
 and 20 test, with a 300-coin validation set and about half of the verified coins in test. A result
 below 30 positive test sites remains exploratory. The archived, unverified split is never

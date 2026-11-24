@@ -229,6 +229,69 @@ def prefetch_common_crawl(cfg: Config, previous: Path, source_cache: Path, limit
     print(coverage.to_string(index=False))
 
 
+def finish_common_crawl(cfg: Config, previous: Path, source_cache: Path) -> None:
+    """Search every candidate in Common Crawl, retaining the fallback caches."""
+    from .commoncrawl_october import CommonCrawl
+
+    frame = ranked_candidates(candidates(previous, source_cache), False, cfg.seed)
+    with cfg.cache("commoncrawl.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows = collect(frame, cfg.cache("commoncrawl_full.jsonl"), CommonCrawl(cfg.cache("cc-october-cluster.idx")),
+                       retry_errors=True, seeds=(cfg.cache("commoncrawl_url_journal.jsonl"),
+                                                 cfg.cache("commoncrawl_prefetch.jsonl")))
+    rows.to_parquet(cfg.cache("all_candidates_commoncrawl_complete.parquet"), index=False)
+    print(rows.groupby(["survive", "status"]).size().to_string())
+
+
+def bounded_archive_rows(frame, wayback, common_crawl, wayback_limit):
+    """Use Wayback only in a fully searched, outcome-independent URL tranche."""
+    ordered_urls = list(dict.fromkeys(frame["website"].fillna("")))
+    if not 0 < wayback_limit < len(ordered_urls):
+        raise ValueError("The Wayback tranche must be a nonempty prefix smaller than the full candidate set.")
+    assigned = ordered_urls[:wayback_limit]
+    if set(assigned) - wayback.keys():
+        raise ValueError("The Wayback tranche was not fully checked.")
+    if set(ordered_urls) - common_crawl.keys():
+        raise ValueError("Common Crawl has not checked every candidate URL.")
+    w = archive_rows(frame, {url: wayback[url] for url in assigned})
+    c = archive_rows(frame, common_crawl)
+    w["wayback_status"] = w["status"].replace("not_checked", "not_assigned")
+    c["commoncrawl_status"] = c["status"]
+    use_wayback = w["status"].eq("readable")
+    w["selected_archive"], c["selected_archive"] = "wayback", c["status"].eq("readable").map(
+        {True: "common_crawl", False: "none"})
+    combined = pd.concat([w.loc[use_wayback], c.loc[~use_wayback]], ignore_index=True)
+    combined["wayback_status"] = combined["token_id"].map(w.set_index("token_id")["wayback_status"])
+    combined["commoncrawl_status"] = combined["token_id"].map(c.set_index("token_id")["commoncrawl_status"])
+    return combined, assigned
+
+
+def finish_bounded(cfg: Config, previous: Path, source_cache: Path, wayback_limit: int) -> dict:
+    """Freeze the collection policy before staging or scoring any model."""
+    frame = ranked_candidates(candidates(previous, source_cache), False, cfg.seed)
+    wayback = read_journal(cfg.cache("wayback_url_journal.jsonl"), allow_open_tail=True)
+    common_crawl = {}
+    for name in ("commoncrawl_url_journal.jsonl", "commoncrawl_prefetch.jsonl", "commoncrawl_full.jsonl"):
+        common_crawl.update(read_journal(cfg.cache(name)))
+    combined, assigned = bounded_archive_rows(frame, wayback, common_crawl, wayback_limit)
+    if (cfg.out_dir / "html_provenance.json").exists():
+        raise ValueError("The verified text inputs are already frozen.")
+    tranche = cfg.cache("assigned_wayback_urls.csv")
+    pd.Series(assigned, name="source_url").to_csv(tranche, index=False)
+    policy = {"candidate_urls": int(combined["source_url"].nunique()), "common_crawl": "all candidate URLs",
+              "wayback": f"first {wayback_limit} distinct URLs in the full seed-{cfg.seed} order",
+              "wayback_tranche_sha256": sha256(tranche),
+              "preference": "readable Wayback on the assigned tranche; otherwise readable Common Crawl",
+              "archive_errors": {"common_crawl": int(combined["commoncrawl_status"].eq("request_error").sum()),
+                                 "wayback": int(combined["wayback_status"].isin(
+                                     ["request_error", "index_http_error", "replay_http_error"]).sum())}}
+    (cfg.out_dir / "archive_policy.json").write_text(json.dumps(policy, indent=2) + "\n")
+    combined.groupby(["survive", "selected_archive"]).size().rename("coins").to_csv(
+        cfg.out_dir / "archive_source_counts.csv")
+    combined.to_parquet(cfg.cache("all_candidates_archive_rows.parquet"), index=False)
+    return report_coverage(cfg, combined, "all_candidates")
+
+
 def verified_groups(rows):
     frame = rows.loc[rows["status"].eq("readable")].sort_values("token_id").copy()
     # Group both by hosted project and by duplicate normalized model text.
@@ -325,6 +388,9 @@ def stage(cfg: Config, previous: Path) -> dict:
                 "splits_sha256": sha256(cfg.cache("splits.csv")),
                 "labels_sha256": sha256(cfg.cache("labels.parquet")), "n_verified": len(split),
                 "exploratory_under_30_test_positives": int(split_summary.loc["test", "positive_sites"]) < 30}
+    policy = cfg.out_dir / "archive_policy.json"
+    if policy.is_file():
+        metadata["archive_policy_sha256"] = sha256(policy)
     provenance.write_text(json.dumps(metadata, indent=2) + "\n")
     return metadata
 
@@ -351,6 +417,10 @@ def run(cfg, previous, source_cache, positive_gate=False, limit=None, retry_erro
         rows = collect(frame, cfg.cache("wayback_url_journal.jsonl"), Wayback(gap=wayback_gap),
                        limit=limit, retry_errors=retry_errors)
     rows.to_parquet(cfg.cache(f"{name}_archive_rows.parquet"), index=False)
+    return report_coverage(cfg, rows, name)
+
+
+def report_coverage(cfg, rows, name):
     coverage = rows.groupby(["survive", "status"]).size().rename("coins").reset_index()
     coverage.to_csv(cfg.out_dir / f"{name}_archive_coverage.csv", index=False)
     by_chain = rows.assign(chain=rows["token_id"].str.split(":", n=1).str[0]).groupby(
@@ -378,13 +448,20 @@ if __name__ == "__main__":
     p.add_argument("--wayback-gap", type=float, default=2., help="Minimum seconds between Wayback requests (at least 2).")
     p.add_argument("--common-crawl", action="store_true", help="Try the October Common Crawl on unresolved URLs.")
     p.add_argument("--prefetch", action="store_true", help="Warm the Common Crawl fallback during Wayback collection.")
+    p.add_argument("--finish-common-crawl", action="store_true", help="Complete Common Crawl coverage of all candidates.")
+    p.add_argument("--bounded-wayback", type=int,
+                   help="Merge completed caches using only the specified initial Wayback tranche.")
     p.add_argument("--stage", action="store_true", help="Freeze the verified model split after a complete collection.")
     args = p.parse_args()
     if not np.isfinite(args.wayback_gap) or args.wayback_gap < 2:
         p.error("--wayback-gap must be at least 2 seconds.")
     if args.root.resolve() == args.previous.resolve():
         p.error("Use a new root; do not change the provisional website split or outputs.")
-    if args.prefetch:
+    if args.finish_common_crawl:
+        finish_common_crawl(Config(args.root), args.previous, args.source_cache)
+    elif args.bounded_wayback is not None:
+        finish_bounded(Config(args.root), args.previous, args.source_cache, args.bounded_wayback)
+    elif args.prefetch:
         if args.stage or args.common_crawl or args.positive_gate:
             p.error("--prefetch is a separate mode for all candidates.")
         prefetch_common_crawl(Config(args.root), args.previous, args.source_cache, args.limit)

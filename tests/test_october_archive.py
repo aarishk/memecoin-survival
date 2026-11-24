@@ -106,6 +106,24 @@ def test_journal_snapshot_can_skip_a_writer_open_tail(tmp_path):
         A.read_journal(p)
 
 
+def test_bounded_search_does_not_reuse_extra_positive_only_wayback():
+    f = pd.DataFrame({"token_id": ["a", "b", "c"], "website": [URL, "https://a.example", "https://b.example"],
+                      "name": "Project Pebble", "symbol": "", "survive": [0, 1, 0]})
+    found = lambda u: {"source_url": u, "status": "readable", "text": TEXT}
+    miss = lambda u: {"source_url": u, "status": "no_october_match"}
+    w = {u: found(u) for u in f["website"][:2]}
+    c = {u: (found(u) if u.endswith("b.example") else miss(u)) for u in f["website"]}
+    combined, assigned = A.bounded_archive_rows(f, w, c, 1)
+    assert assigned == [URL]
+    combined = combined.set_index("token_id")
+    assert combined["selected_archive"].to_dict() == {"a": "wayback", "b": "none", "c": "common_crawl"}
+    assert combined.loc["b", "wayback_status"] == "not_assigned"
+    with pytest.raises(ValueError, match="not fully checked"):
+        A.bounded_archive_rows(f, {}, c, 1)
+    with pytest.raises(ValueError, match="has not checked every"):
+        A.bounded_archive_rows(f, w, {}, 1)
+
+
 def test_verified_split_gate_counts_positive_sites_and_locks_inputs(tmp_path):
     words = ["stone", "pebble", "basalt", "marble"]
     rows = pd.DataFrame([{"token_id": f"demo:{i}", "source_url": f"https://{i}.example",

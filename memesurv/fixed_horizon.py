@@ -12,12 +12,12 @@ import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, roc_auc_score
-from sklearn.model_selection import StratifiedGroupKFold, cross_val_predict
+from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.pipeline import make_pipeline
 
 from .baseline import make_model
 from .config import SNAPSHOT_DATE, Config
-from .features import FEATURES, build_features
+from .features import build_features
 from .gecko_pilot import snapshot_window
 from .labels import _pair_rows, summarise_snapshot
 from .splits import SPLIT_COLUMNS, _merge_groups, _take_groups, load_splits, site_group
@@ -58,6 +58,10 @@ def require_october_html(cfg: Config) -> None:
     if (not record.get("capture_evidence")
             or record.get("text_cache_sha256") != sha256(cfg.cache("website_text.parquet"))):
         raise ValueError("October-only website inputs are not cleared. See html_provenance.json and docs/FIXED_HORIZON.md.")
+    for field, name in (("manifest_sha256", "capture_manifest.parquet"), ("splits_sha256", "splits.csv"),
+                        ("labels_sha256", "labels.parquet")):
+        if field in record and record[field] != sha256(cfg.cache(name)):
+            raise ValueError(f"The approved archive input {name} changed after validation.")
 
 
 def read_snapshot(path: Path, cohort: pd.DataFrame) -> tuple[pd.DataFrame, tuple[pd.Timestamp, pd.Timestamp]]:
@@ -236,25 +240,10 @@ def october_baseline(cfg: Config) -> None:
 
 
 def baseline(cfg: Config) -> None:
-    """Use only Stage 2 train coins for predictions; Stage 1 has separate cross-validation."""
+    """Use only the verified Stage 2 train coins for indicator and text baselines."""
     require_october_html(cfg)
     cohort = indicator_inputs(cfg)
     split = load_splits(cfg)
-    text = pd.read_parquet(cfg.cache("website_text.parquet"))
-    cohort = cohort.merge(text.loc[text["readable"], ["token_id", "text_hash"]], on="token_id",
-                          how="left", validate="one_to_one")
-    cohort["text_hash"] = cohort["text_hash"].fillna(cohort["token_id"])
-    cohort["cv_group"] = [site_group(d, t) for d, t in zip(cohort["domain"].fillna(""), cohort["text_hash"])]
-    cv_groups = _merge_groups(cohort.rename(columns={"cv_group": "site_group"}))
-    cv = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=cfg.seed)
-    y = cohort["survive"]
-    scores = cross_val_predict(make_model(), cohort[FEATURES], y, groups=cv_groups,
-                               cv=cv, method="predict_proba")[:, 1]
-    stage1 = cfg.out_dir / "stage1"
-    stage1.mkdir(exist_ok=True)
-    pd.DataFrame([{"cohort": len(y), "confirmed": int(y.sum()), "cv_folds": 5,
-                   "roc_auc": roc_auc_score(y, scores), "average_precision": average_precision_score(y, scores)}]
-                 ).to_csv(stage1 / "fixed_horizon_cv.csv", index=False)
     stage2 = split.merge(cohort, on="token_id", validate="one_to_one")
     train = stage2.loc[stage2["split"].eq("train")]
     held = stage2.loc[stage2["split"].ne("train")]

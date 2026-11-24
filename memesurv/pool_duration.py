@@ -16,10 +16,14 @@ START = int(pd.Timestamp("2026-06-01", tz="UTC").timestamp())
 ENTRY = START + 6 * DAY
 THRESHOLD = 100
 SPELL = 30
+SENSITIVITY_SPELLS = (14, 30, 60)
+RECOVERY_DAYS = 30
 
 
-def measure_pool(volumes: dict[int, float]) -> tuple[str, int | None, bool]:
-    """Return eligibility, days from Jun 7, and whether a 30-day spell was confirmed."""
+def measure_pool(volumes: dict[int, float], spell: int = SPELL) -> tuple[str, int | None, bool]:
+    """Return eligibility, days from Jun 7, and whether the specified spell was confirmed."""
+    if spell < 1:
+        raise ValueError("A low-volume spell must have a positive length.")
     days = range(START, END + DAY, DAY)
     if any(d not in volumes for d in days):
         return "incomplete daily history", None, False
@@ -28,9 +32,62 @@ def measure_pool(volumes: dict[int, float]) -> tuple[str, int | None, bool]:
     consecutive = 0
     for i, d in enumerate(range(ENTRY + DAY, END + DAY, DAY), 1):
         consecutive = consecutive + 1 if volumes[d] < THRESHOLD else 0
-        if consecutive == SPELL:
+        if consecutive == spell:
             return "eligible", i, True
     return "eligible", (END - ENTRY) // DAY, False
+
+
+def replay_sensitivity(cfg: Config) -> pd.DataFrame:
+    """Reapply the predeclared spell lengths without querying or changing the original study."""
+    from scipy.stats import binomtest
+
+    from .gecko_pilot import END_DATE, daily_volumes
+
+    frame = pd.read_csv(cfg.cache("pool_duration_rows.csv"))
+    rows = []
+    for row in frame.itertuples(index=False):
+        cache_file = cfg.cache(f"pool_duration_gecko/{END_DATE}_{NETWORKS[row.chain]}_{row.pair_address}.json")
+        rec = json.loads(cache_file.read_text())
+        if rec["status"] not in (200, 404):
+            raise ValueError(f"Unexpected status in cached pool response {cache_file.name}")
+        volumes = daily_volumes(rec["body"]) if rec["status"] == 200 else {}
+        reason, days, event = measure_pool(volumes)
+        if (reason, days, event) != (row.status, None if pd.isna(row.days) else row.days, row.event):
+            raise ValueError("Offline replay did not match the original study output.")
+        if reason != "eligible":
+            continue
+        for spell in SENSITIVITY_SPELLS:
+            _, day, confirmed = measure_pool(volumes, spell)
+            when = ENTRY + day * DAY
+            after = [date for date in range(when + DAY, END + DAY, DAY) if volumes[date] >= THRESHOLD]
+            rows.append({"chain": row.chain, "pair_address": row.pair_address, "spell_days": spell,
+                         "duration_days": day, "event": confirmed, "traded_again": bool(after) and confirmed,
+                         "full_recovery_window": confirmed and when + RECOVERY_DAYS * DAY <= END,
+                         "traded_again_within_window": bool(after) and (after[0] - when) // DAY <= RECOVERY_DAYS})
+    detail = pd.DataFrame(rows)
+    if detail.empty:
+        raise ValueError("No eligible pools in the original duration study.")
+    detail.to_csv(cfg.cache("pool_duration_sensitivity_rows.csv"), index=False)
+    report = []
+    for spell, group in detail.groupby("spell_days"):
+        full = group[group["full_recovery_window"]]
+        km = KaplanMeierFitter().fit(group["duration_days"], group["event"])
+        # All censoring in this sample is administrative. Use exact endpoint
+        # intervals so zero events do not misleadingly imply zero uncertainty.
+        events = int(group["event"].sum())
+        ci = binomtest(len(group) - events, len(group)).proportion_ci()
+        median = km.median_survival_time_
+        report.append({"spell_days": spell, "pools": len(group), "events": events,
+                       "without_spell_at_end": km.survival_function_.iloc[-1, 0],
+                       "without_spell_exact_ci_lo": ci.low, "without_spell_exact_ci_hi": ci.high,
+                       "median_confirmation_days": int(median) if np.isfinite(median) else None,
+                       "traded_again_by_end": int(group["traded_again"].sum()),
+                       "events_with_full_30day_recovery_window": len(full),
+                       "traded_again_within_30days": int(full["traded_again_within_window"].sum())})
+    result = pd.DataFrame(report)
+    result.to_csv(cfg.out_dir / "stage1" / "pool_duration_sensitivity.csv", index=False)
+    print(result.to_string(index=False))
+    return result
 
 
 def sample_pools(pairs: pd.DataFrame, seed: int) -> pd.DataFrame:
@@ -106,5 +163,7 @@ def run(cfg: Config) -> dict:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--cached-sensitivity", action="store_true",
+                        help="Replay the existing sample for the 14/30/60-day variants, without API requests.")
     args = parser.parse_args()
-    run(Config(args.root))
+    (replay_sensitivity if args.cached_sensitivity else run)(Config(args.root))

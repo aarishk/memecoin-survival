@@ -128,6 +128,24 @@ def test_duration_requires_observed_baseline_and_detects_confirmation_day():
     assert D.measure_pool(incomplete) == ("incomplete daily history", None, False)
 
 
+def test_duration_sensitivity_replays_identical_pools_and_counts_recovery(tmp_path):
+    cfg = Config(tmp_path)
+    files = cfg.cache("pool_duration_gecko")
+    files.mkdir()
+    d = D.ENTRY + 33 * D.DAY
+    body = {"data": {"attributes": {"ohlcv_list": [[day, 1, 1, 1, 1, 100. if day in (D.START, d) else 0.]
+            for day in range(D.START, D.END + D.DAY, D.DAY)]}}}
+    (files / "2026-11-15_eth_demo.json").write_text(json.dumps({"status": 200, "body": body}))
+    pd.DataFrame([{"chain": "ethereum", "pair_address": "demo", "status": "eligible", "days": 30, "event": True}]
+                 ).to_csv(cfg.cache("pool_duration_rows.csv"), index=False)
+    (cfg.out_dir / "stage1").mkdir()
+    out = D.replay_sensitivity(cfg).set_index("spell_days")
+    assert out.loc[30, "traded_again_within_30days"] == 1
+    assert out.loc[60, "traded_again_by_end"] == 0
+    assert out.loc[60, "events"] == 1  # the pool eventually has a second, longer low-volume spell
+    assert (out["pools"] == 1).all()
+
+
 def test_duration_report_does_not_claim_median_below_coverage_floor(tmp_path, monkeypatch):
     cfg = Config(tmp_path)
     pools = pd.DataFrame([(c, f"pool{i}") for c in D.NETWORKS for i in range(16)],

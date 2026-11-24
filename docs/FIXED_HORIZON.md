@@ -39,6 +39,38 @@ website was fetched, but there is no independently dated October capture for the
 Do not run or report Q1–Q3 with this archive as an October-only study. Earlier exploratory
 text scores and the all-indicator CV are not results for the October-only design.
 
+### Recover and freeze verified October inputs
+
+```bash
+python -m memesurv.october_archive --root "$VERIFIED_ROOT" --previous "$RUN_ROOT" \
+  --source-cache "$ORIGINAL_PROJECT_DATA/cache" --positive-gate
+# If there are at least 50 distinct positive site groups, finish the same candidate frame:
+python -m memesurv.october_archive --root "$VERIFIED_ROOT" --previous "$RUN_ROOT" \
+  --source-cache "$ORIGINAL_PROJECT_DATA/cache"
+python -m memesurv.october_archive --root "$VERIFIED_ROOT" --previous "$RUN_ROOT" \
+  --source-cache "$ORIGINAL_PROJECT_DATA/cache" --stage
+python -m memesurv.fixed_horizon baseline --root "$VERIFIED_ROOT"
+```
+
+The first command checks the positive class because it sets the feasibility bound. The full
+collection uses the same rules regardless of outcome for every website candidate, not a
+case-control sample. Archive availability is an extra eligibility criterion; compare coverage
+by chain and label before generalizing and do not extrapolate AP to the full cohort. The journal
+is append-only and resumes by URL. A transport error is not evidence a page is missing;
+`--retry-errors` retries transient failures. Only October UTC replay metadata, same project host,
+readable archived text, and a project name or ticker match are accepted. The capture manifest
+retains source URL, actual replay URL and date, and both hashes. No project website is opened live.
+
+The optional `--common-crawl` pass (install `surt` and `warcio`) tries unresolved URLs after
+the matching Wayback pass. It uses byte ranges from the October 3–16 Common Crawl, checks
+the exact archive response URL and WARC timestamp, and uses the same text criteria.
+
+Before models score any coins, staging freezes positive-site floors of 20 train, 10 validation,
+and 20 test, with a 300-coin validation set and about half of the verified coins in test. A result
+below 30 positive test sites remains exploratory. The archived, unverified split is never
+reused as a model input. The October rule is month-level, not a claim that all input existed on
+October 15.
+
 The October-only baseline uses chain, deployment age and its missingness flag, market cap,
 volume and turnover. It excludes HTML, logo, link, social and WHOIS indicators. Grouped
 cross-validation is a separate full-cohort description; groups use website domain as split
@@ -81,6 +113,12 @@ Observed: 36 of 60 pools qualified. Five reached the 30-day endpoint and 31 were
 without a confirmed spell after 161 days (86% of the eligible sample). The median was not
 reached. The five events and selection of pools from November listings make this a
 descriptive result, not a chain comparison.
+
+`python -m memesurv.pool_duration --root "$RUN_ROOT" --cached-sensitivity` replays the same
+36 eligible pools from cached responses, preserving the original result. The 14-/30-/60-day
+definitions yielded 11/5/0 events, respectively. Four of five 30-day events had a later day
+at or above $100 before the study ended; only two had 30 days of follow-up after confirmation.
+These are descriptive counts, not an estimated population recovery rate.
 
 ## Language model comparisons
 

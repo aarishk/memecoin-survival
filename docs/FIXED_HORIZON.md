@@ -141,6 +141,16 @@ definitions yielded 11/5/0 events, respectively. Four of five 30-day events had 
 at or above $100 before the study ended; only two had 30 days of follow-up after confirmation.
 These are descriptive counts, not an estimated population recovery rate.
 
+As a separate selection-bias check, `python -m memesurv.early_pool_pilot --root "$RUN_ROOT"
+--master "$ORIGINAL_PROJECT_DATA/cache/master.parquet"` uses a fixed 100-token Ethereum
+sample drawn from the October market file and derives each possible Uniswap V2 WETH pool
+address from [the factory's CREATE2 formula](https://github.com/Uniswap/v2-periphery/blob/master/contracts/libraries/UniswapV2Library.sol).
+It requires `pycryptodome` for Ethereum Keccak. Neither pool membership nor sampling relies
+on November listings. Derived addresses do not prove a deployed pool; only provider
+observations can establish June-week activity and complete daily history. An absent result
+is not a zero-volume history. Report a separate curve only with at least 20 eligible pools
+and five events, and do not pool this one-exchange sample with the original four-chain study.
+
 ## Language model comparisons
 
 Run `qwen_zero`, `qwen_icl`, `qwen_rag`, and `fingpt_zero` from

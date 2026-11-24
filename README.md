@@ -2,15 +2,16 @@
 
 > **Build-week analysis:** see [`docs/FIXED_HORIZON.md`](docs/FIXED_HORIZON.md) for the two-snapshot
 > November-status experiment and the separate, shorter pool-duration study. The full-cohort
-> exact-date design in `docs/PLAN.md` remains separate. October-only claims about website text
-> are blocked pending capture-date verification.
+> exact-date design in `docs/PLAN.md` remains separate. Website comparisons use verified October
+> captures from Wayback and Common Crawl, not the released HTML copies with uncertain dates.
 
 Course project question: how long do the meme coins trading in October 2024 keep trading,
 and does saved website text improve on the October 2024 market and site indicators?
 
 - **Inputs (October 2024):** the MemeChain dataset (Mongardini & Mei, 2026), Zenodo record 18246856.
-- **Outcome:** the last day with at least USD 100 in DEX trading volume, or right censoring at
-  the end of follow-up for coins that pass both DEX Screener snapshots. See PLAN §3.
+- **Current outcomes:** meeting both November DEX Screener checks for the prediction questions;
+  time until a confirmed 30-day spell below $100/day in an eligible observed pool for duration.
+  Neither is an exact date of permanent, coin-wide cessation.
 
 ## Local CPU smoke test
 

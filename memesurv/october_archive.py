@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import re
@@ -143,16 +144,27 @@ def ranked_candidates(frame: pd.DataFrame, positive_gate: bool, seed: int = 42) 
     return frame.sample(frac=1, random_state=seed)
 
 
-def collect(frame, path: Path, client=None, limit=None, retry_errors=False) -> pd.DataFrame:
-    client = client if client is not None else Wayback()
+def read_journal(path: Path, allow_open_tail=False) -> dict:
+    """Snapshot a journal, ignoring only a final, still-being-written record if requested."""
     saved = {}
     if path.is_file():
         with path.open() as stream:
             for line in stream:
                 if not line.strip():
                     continue
+                if allow_open_tail and not line.endswith("\n"):
+                    break
                 row = json.loads(line)
                 saved[row["source_url"]] = row
+    return saved
+
+
+def collect(frame, path: Path, client=None, limit=None, retry_errors=False, seeds=()) -> pd.DataFrame:
+    client = client if client is not None else Wayback()
+    saved = {}
+    for seed in seeds:
+        saved.update(read_journal(seed))
+    saved.update(read_journal(path))
     def pending_url(url):
         if url not in saved:
             return True
@@ -174,6 +186,11 @@ def collect(frame, path: Path, client=None, limit=None, retry_errors=False) -> p
             stream.flush()
             if i % 20 == 0 or i == len(pending):
                 print(f"Archive URLs checked this run: {i}/{len(pending)}", flush=True)
+    return archive_rows(frame, saved)
+
+
+def archive_rows(frame: pd.DataFrame, saved: dict) -> pd.DataFrame:
+    """Apply the project test per coin, even when several coins share the URL."""
     out = frame.copy()
     out["source_url"] = out["website"].fillna("")
     out["host"] = out["source_url"].map(project_host)
@@ -189,6 +206,25 @@ def collect(frame, path: Path, client=None, limit=None, retry_errors=False) -> p
     out.loc[hits & ~match, "status"] = "project_match_unconfirmed"
     out.loc[~out["status"].eq("readable"), "text"] = ""
     return out
+
+
+def prefetch_common_crawl(cfg: Config, previous: Path, source_cache: Path, limit=None) -> None:
+    """Warm the fallback cache without changing source priority or the final cohort."""
+    from .commoncrawl_october import CommonCrawl
+
+    frame = ranked_candidates(candidates(previous, source_cache), False, cfg.seed)
+    # Snapshot the active Wayback journal just once. Check unresolved sites with the
+    # other provider while Wayback continues; final selection still prefers Wayback.
+    wayback = archive_rows(frame, read_journal(cfg.cache("wayback_url_journal.jsonl"), allow_open_tail=True))
+    unresolved = frame[~frame["token_id"].isin(wayback.loc[wayback["status"].eq("readable"), "token_id"])]
+    with cfg.cache("commoncrawl.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows = collect(unresolved, cfg.cache("commoncrawl_prefetch.jsonl"),
+                       CommonCrawl(cfg.cache("cc-october-cluster.idx")), limit=limit,
+                       seeds=(cfg.cache("commoncrawl_url_journal.jsonl"),))
+    coverage = rows.groupby(["survive", "status"]).size().rename("coins").reset_index()
+    coverage.to_csv(cfg.out_dir / "commoncrawl_prefetch_coverage.csv", index=False)
+    print(coverage.to_string(index=False))
 
 
 def verified_groups(rows):
@@ -299,8 +335,11 @@ def run(cfg, previous, source_cache, positive_gate=False, limit=None, retry_erro
 
         previous_rows = pd.read_parquet(cfg.cache(f"{name}_archive_rows.parquet"))
         unresolved = frame[~frame["token_id"].isin(previous_rows.loc[previous_rows["status"].eq("readable"), "token_id"])]
-        backup = collect(unresolved, cfg.cache("commoncrawl_url_journal.jsonl"),
-                         CommonCrawl(cfg.cache("cc-october-cluster.idx")), limit, retry_errors)
+        with cfg.cache("commoncrawl.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            backup = collect(unresolved, cfg.cache("commoncrawl_url_journal.jsonl"),
+                             CommonCrawl(cfg.cache("cc-october-cluster.idx")), limit, retry_errors,
+                             seeds=(cfg.cache("commoncrawl_prefetch.jsonl"),))
         backup.to_parquet(cfg.cache(f"{name}_commoncrawl_rows.parquet"), index=False)
         recovered = backup[backup["status"].eq("readable")]
         rows = pd.concat([previous_rows[~previous_rows["token_id"].isin(recovered["token_id"])], recovered],
@@ -333,11 +372,16 @@ if __name__ == "__main__":
     p.add_argument("--limit", type=int)
     p.add_argument("--retry-errors", action="store_true", help="Retry transient errors in a separate invocation.")
     p.add_argument("--common-crawl", action="store_true", help="Try the October Common Crawl on unresolved URLs.")
+    p.add_argument("--prefetch", action="store_true", help="Warm the Common Crawl fallback during Wayback collection.")
     p.add_argument("--stage", action="store_true", help="Freeze the verified model split after a complete collection.")
     args = p.parse_args()
     if args.root.resolve() == args.previous.resolve():
         p.error("Use a new root; do not change the provisional website split or outputs.")
-    if args.stage:
+    if args.prefetch:
+        if args.stage or args.common_crawl or args.positive_gate:
+            p.error("--prefetch is a separate mode for all candidates.")
+        prefetch_common_crawl(Config(args.root), args.previous, args.source_cache, args.limit)
+    elif args.stage:
         stage(Config(args.root), args.previous)
     else:
         run(Config(args.root), args.previous, args.source_cache, args.positive_gate, args.limit,

@@ -278,6 +278,87 @@ def paired_metrics(y, scores, groups, n_boot, seed):
     return actual, boot
 
 
+def prediction_scores(path: Path, expected: pd.Series) -> pd.Series:
+    """Require the full frozen row set, keeping documented scoring failures as NaN."""
+    scores = pd.read_csv(path).set_index("token_id").sort_index()
+    if not scores.index.equals(expected.index) or not scores["split"].equals(expected):
+        raise ValueError(f"{path.name} does not have one row for every fixed val/test coin.")
+    values = pd.to_numeric(scores["score"], errors="coerce")
+    ok = scores["parse_ok"].eq(True) if "parse_ok" in scores else pd.Series(True, index=scores.index)
+    if not values[ok].between(0, 1).all():
+        raise ValueError(f"{path.name} has invalid scores without a parse-failure flag.")
+    return values.where(ok)
+
+
+def save_validation_choice(cfg: Config, labels, val_scores) -> dict:
+    """Select model configurations on aligned validation scores before reporting test metrics."""
+    ap = {name: average_precision_score(labels, val_scores[name]) for name in (*PROMPTED, "finbert")}
+    prompted = max(PROMPTED, key=ap.get)
+    qwen = max((name for name in PROMPTED if name.startswith("qwen")), key=ap.get)
+    record = {"n_validation_compared": len(labels), "validation_positives": int(labels.sum()),
+              "validation_average_precision": ap, "best_text_model": max(ap, key=ap.get),
+              "best_prompted_model": prompted, "best_qwen": qwen}
+    path = cfg.out_dir / "validation_choice.json"
+    if path.exists() and json.loads(path.read_text()) != record:
+        raise ValueError("Validation selection changed after it was locked. Keep one fixed model run.")
+    path.write_text(json.dumps(record, indent=2) + "\n")
+    return record
+
+
+def positive_site_count(frame: pd.DataFrame, indexes) -> int:
+    rows = frame.loc[indexes]
+    return int(rows.loc[rows["survive"].eq(1), "site_group"].nunique())
+
+
+def require_positive_sites(cfg: Config, frame, indexes, minimum, partition) -> None:
+    if cfg.cache("capture_manifest.parquet").is_file():
+        found = positive_site_count(frame, indexes)
+        if found < minimum:
+            raise ValueError(f"Only {found} positive site groups have common valid {partition} "
+                             f"predictions; {minimum} required.")
+
+
+def select_on_validation(cfg: Config) -> dict:
+    """Record the selection without calculating or printing any test metric."""
+    require_october_html(cfg)
+    frame = text_frame(cfg).set_index("token_id").sort_index()
+    expected = frame.loc[frame["split"].isin(["val", "test"]), "split"]
+    pred = {name: prediction_scores(cfg.preds_dir / f"{name}.csv", expected).loc[expected.eq("val")]
+            for name in ("indicators", "tfidf_text", *PROMPTED, "finbert")}
+    val = pd.DataFrame(pred).dropna()
+    labels = frame.loc[val.index, "survive"]
+    if labels.nunique() != 2:
+        raise ValueError("Too few valid validation scores to choose a model.")
+    require_positive_sites(cfg, frame, val.index, 10, "validation")
+    return save_validation_choice(cfg, labels, val)
+
+
+def evaluate_body_withheld(cfg, path, expected, test_scores, frame, best):
+    withheld = prediction_scores(path, expected).rename("name_only")
+    common = test_scores[["indicators", best]].join(withheld, how="inner").dropna()
+    if frame.loc[common.index, "survive"].nunique() != 2:
+        raise ValueError("Too few common predictions for the body-withheld comparison.")
+    t = frame.loc[common.index].reset_index(drop=True)
+    rank = common.rank(pct=True)
+    indicators = rank["indicators"]
+    scores = {"indicators_plus_identity": ((indicators + rank["name_only"]) / 2).to_numpy(),
+              "indicators_plus_full_text": ((indicators + rank[best]) / 2).to_numpy()}
+    actual, samples = paired_metrics(t["survive"].to_numpy(), scores, t.groupby("site_group").indices.values(),
+                                     cfg.n_boot, cfg.seed)
+    report = []
+    old, new = scores
+    for metric, values in actual.items():
+        delta = np.subtract(samples[metric][new], samples[metric][old])
+        if not len(delta):
+            raise ValueError("No usable site-group bootstrap resamples for the body-withheld check.")
+        lo, hi = np.percentile(delta, [2.5, 97.5])
+        report.append({"model": best, "metric": metric, "n_test": len(t), "confirmed_test": int(t["survive"].sum()),
+                       "n_missing_name_only": len(test_scores) - len(t), "identity_only": values[old],
+                       "with_body": values[new], "difference": values[new] - values[old],
+                       "difference_lo": lo, "difference_hi": hi})
+    pd.DataFrame(report).to_csv(cfg.out_dir / "website_body_ablation.csv", index=False)
+
+
 def evaluate(cfg: Config) -> pd.DataFrame:
     """Compare aligned held-out files; report failed scores and resample paired test site groups."""
     require_october_html(cfg)
@@ -286,15 +367,8 @@ def evaluate(cfg: Config) -> pd.DataFrame:
     pred = {}
     failures = {}
     for p in sorted(cfg.preds_dir.glob("*.csv")):
-        scores = pd.read_csv(p).set_index("token_id").sort_index()
-        if not scores.index.equals(expected.index) or not scores["split"].equals(expected):
-            raise ValueError(f"{p.name} does not have one row for every fixed val/test coin.")
-        values = pd.to_numeric(scores["score"], errors="coerce")
-        ok = scores["parse_ok"].eq(True) if "parse_ok" in scores else pd.Series(True, index=scores.index)
-        if not values[ok].between(0, 1).all():
-            raise ValueError(f"{p.name} has invalid scores without a parse-failure flag.")
-        pred[p.stem] = values.where(ok)
-        failures[p.stem] = int((~ok & expected.eq("test")).sum())
+        pred[p.stem] = prediction_scores(p, expected)
+        failures[p.stem] = int(pred[p.stem].loc[expected.eq("test")].isna().sum())
     if "indicators" not in pred or "tfidf_text" not in pred:
         raise ValueError("Run the CPU baselines before evaluation.")
     all_scores = pd.DataFrame(pred).dropna()
@@ -305,10 +379,11 @@ def evaluate(cfg: Config) -> pd.DataFrame:
     if validation_labels.nunique() < 2 or frame.loc[all_scores.index[test], "survive"].nunique() < 2:
         raise ValueError("Too few common valid predictions for a paired comparison.")
     complete = set((*PROMPTED, "finbert")).issubset(pred)
-    val_ap = {name: average_precision_score(validation_labels, all_scores.loc[val, name])
-              for name in (*PROMPTED, "finbert") if name in pred}
-    best = (max(val_ap, key=val_ap.get)
-            if complete else None)
+    if complete:
+        require_positive_sites(cfg, frame, all_scores.index[val], 10, "validation")
+        require_positive_sites(cfg, frame, all_scores.index[test], 20, "test")
+    choice = save_validation_choice(cfg, validation_labels, all_scores.loc[val]) if complete else None
+    best = choice["best_text_model"] if choice else None
     ranks = all_scores.groupby(eligible_split).rank(pct=True)
     trials = [("Q1 benchmark", "indicators", "indicators_plus_tfidf"),
               ("Q2", "qwen_zero", "fingpt_zero"),
@@ -317,10 +392,8 @@ def evaluate(cfg: Config) -> pd.DataFrame:
     if best:
         all_scores["indicators_plus_lm"] = (ranks["indicators"] + ranks[best]) / 2
         trials.append(("Q1", "indicators", "indicators_plus_lm"))
-    qwen = [name for name in PROMPTED if name.startswith("qwen") and name in pred]
-    if qwen and "finbert" in pred:
-        reference = max(qwen, key=val_ap.get)
-        trials.append(("Q2 fine-tuning", reference, "finbert"))
+    if choice:
+        trials.append(("Q2 fine-tuning", choice["best_qwen"], "finbert"))
 
     x = all_scores.loc[test]
     t = frame.loc[x.index].reset_index(drop=True)
@@ -332,6 +405,12 @@ def evaluate(cfg: Config) -> pd.DataFrame:
         raise ValueError("No usable bootstrap resamples.")
     rows = []
     expected_test = int(expected.eq("test").sum())
+    scope = {"test_coins": len(y), "frozen_test_coins": expected_test, "test_positives": int(y.sum()),
+             "test_positive_rate": float(y.mean()), "test_positive_sites": positive_site_count(frame, x.index),
+             "common_score_subset": len(y) != expected_test, "all_planned_models_present": complete,
+             "exploratory_under_30_test_positive_sites": positive_site_count(frame, x.index) < 30,
+             "validation_coins_compared": len(validation_labels)}
+    (cfg.out_dir / "evaluation_scope.json").write_text(json.dumps(scope, indent=2) + "\n")
     model_rows = []
     for name in x:
         row = {"model": name, "n_test": len(y), "n_expected_test": expected_test,
@@ -358,14 +437,14 @@ def evaluate(cfg: Config) -> pd.DataFrame:
                      "status": "awaiting model predictions"})
     else:
         (cfg.out_dir / "selected_text_model.txt").write_text(best + "\n")
-        prompted = max(PROMPTED, key=val_ap.get)
+        prompted = choice["best_prompted_model"]
         (cfg.out_dir / "selected_prompted_model.txt").write_text(prompted + "\n")
+        no_body = cfg.root / "name_only" / "outputs" / "predictions" / f"{best}.csv"
+        if no_body.is_file():
+            evaluate_body_withheld(cfg, no_body, expected, x, frame, best)
         masked = cfg.root / "masked" / "outputs" / "predictions" / f"{prompted}.csv"
         if masked.is_file():
-            mask_scores = pd.read_csv(masked).set_index("token_id").sort_index()
-            if not mask_scores.index.equals(expected.index) or not mask_scores["split"].equals(expected):
-                raise ValueError("The masked file must contain the same frozen val/test coins.")
-            mask_scores = mask_scores.loc[mask_scores["parse_ok"].eq(True), "score"]
+            mask_scores = prediction_scores(masked, expected).dropna()
             sub = x[[prompted]].join(mask_scores.rename("masked"), how="inner")
             mt = frame.loc[sub.index].reset_index()
             if mt["survive"].nunique() == 2:
@@ -396,7 +475,7 @@ def evaluate(cfg: Config) -> pd.DataFrame:
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("step", choices=["prepare", "check-html", "october-baseline", "baseline", "evaluate"])
+    p.add_argument("step", choices=["prepare", "check-html", "october-baseline", "baseline", "select", "evaluate"])
     p.add_argument("--root", type=Path, required=True)
     p.add_argument("--source-cache", type=Path)
     p.add_argument("--snapshot-b", type=Path)
@@ -416,5 +495,7 @@ if __name__ == "__main__":
         october_baseline(Config(args.root))
     elif args.step == "baseline":
         baseline(Config(args.root))
+    elif args.step == "select":
+        print(json.dumps(select_on_validation(Config(args.root)), indent=2))
     else:
         evaluate(Config(args.root))

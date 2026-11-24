@@ -95,6 +95,10 @@ def test_evaluation_reports_pending_then_pairs_complete_model_rows(prepared):
             idx = frame.index[frame["split"].eq("test")][0]
             frame.loc[idx, ["parse_ok", "score"]] = [False, np.nan]
         frame.to_csv(cfg.preds_dir / f"{name}.csv", index=False)
+    initial = (cfg.out_dir / "results.csv").read_text()
+    choice = H.select_on_validation(cfg)
+    assert choice["n_validation_compared"] == 20
+    assert (cfg.out_dir / "results.csv").read_text() == initial
     real = H.evaluate(cfg)
     assert real["status"].eq("available").all()
     assert real["n_test"].eq(39).all() and real["n_expected_test"].eq(40).all()
@@ -105,8 +109,12 @@ def test_evaluation_reports_pending_then_pairs_complete_model_rows(prepared):
     masked = cfg.root / "masked" / "outputs" / "predictions"
     masked.mkdir(parents=True)
     source.assign(parse_ok=True, score=1 - source["score"]).to_csv(masked / f"{selected}.csv", index=False)
+    name_only = cfg.root / "name_only" / "outputs" / "predictions"
+    name_only.mkdir(parents=True)
+    source.assign(score=1 - source["score"]).to_csv(name_only / f"{choice['best_text_model']}.csv", index=False)
     H.evaluate(cfg)
     assert pd.read_csv(cfg.out_dir / "name_masking.csv")["n_test"].eq(39).all()
+    assert pd.read_csv(cfg.out_dir / "website_body_ablation.csv")["n_test"].eq(39).all()
     source.iloc[1:].to_csv(cfg.preds_dir / "qwen_icl.csv", index=False)
     with pytest.raises(ValueError, match="every fixed val/test coin"):
         H.evaluate(cfg)
@@ -181,6 +189,51 @@ def test_pinned_run_leaves_ablation_outside_the_core_folder(prepared, monkeypatc
     root, orig = M.run(cfg, "qwen_rag")
     masked_root, mask_tag = M.run(cfg, "qwen_rag", masked=True)
     assert root == cfg.root and masked_root == cfg.root / "masked" and orig != mask_tag
+    name_root, name_tag = M.run(cfg, "qwen_rag", name_only=True)
+    assert name_root == cfg.root / "name_only" and name_tag not in (orig, mask_tag)
+
+
+def test_name_only_preserves_training_examples_but_never_searches_with_target_website():
+    from memesurv.lm import retrieved_examples
+
+    rows = pd.DataFrame({"split": ["train", "val", "test"], "text": ["training body", "validation body", "test body"],
+                         "name": ["Example", "Validator", "Tester"], "symbol": ["TRN", "VAL", "TST"]})
+    out = M.withhold_website_body(rows)
+    assert out["text"].tolist() == ["training body", "", ""]
+    assert M.withhold_website_body(rows, finetuned=True)["text"].eq("").all()
+
+    class AvoidLeak:
+        def query(self, search, k):
+            assert search == ["Validator VAL", "Tester TST"]
+            return [[0], [0]]
+
+    targets = out[out["split"].ne("train")]
+    references = retrieved_examples(AvoidLeak(), out[out["split"].eq("train")], targets, 1)
+    assert [docs[0]["text"] for docs in references] == ["training body", "training body"]
+
+
+def test_suite_selects_before_controls_and_resumes_complete_files(prepared, monkeypatch):
+    cfg, _ = prepared
+    (cfg.out_dir / "html_provenance.json").write_text(json.dumps({
+        "capture_evidence": "Synthetic fixture", "text_cache_sha256": H.sha256(cfg.cache("website_text.parquet"))}))
+    completed = []
+
+    def fake_run(cfg, name, masked, backend, name_only):
+        mode = "masked" if masked else "name_only" if name_only else "core"
+        completed.append((name, mode))
+        if mode != "core":
+            assert (cfg.out_dir / "validation_choice.json").is_file()
+            assert not (cfg.out_dir / "results.csv").exists()
+        destination = cfg.preds_dir if mode == "core" else cfg.root / mode / "outputs" / "predictions"
+        destination.mkdir(parents=True, exist_ok=True)
+        pd.read_csv(cfg.preds_dir / "tfidf_text.csv").to_csv(destination / f"{name}.csv", index=False)
+
+    monkeypatch.setattr(M, "run", fake_run)
+    assert M.run_suite(cfg)["status"].eq("available").all()
+    assert len(completed) == 7 and [mode for _, mode in completed[-2:]] == ["name_only", "masked"]
+    assert (cfg.out_dir / "website_body_ablation.csv").is_file()
+    M.run_suite(cfg)
+    assert len(completed) == 7
 
 
 def test_october_provenance_gate_blocks_post_october_text(prepared, tmp_path):

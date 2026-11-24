@@ -137,7 +137,8 @@ def fixed_examples(train: pd.DataFrame, n: int, seed: int) -> list[dict]:
 def retrieved_examples(retriever: Retriever, train: pd.DataFrame, queries: pd.DataFrame, k: int) -> list[list[dict]]:
     """For each query coin, its k most similar training websites (RAG)."""
     recs = train.to_dict("records")
-    return [[recs[i] for i in idx] for idx in retriever.query(queries["text"].tolist(), k)]
+    query_strings = queries.get("retrieval_query", queries["text"]).tolist()
+    return [[recs[i] for i in idx] for idx in retriever.query(query_strings, k)]
 
 
 # ---------------------------------------------------------------------------

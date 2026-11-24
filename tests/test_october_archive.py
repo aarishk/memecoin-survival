@@ -85,6 +85,18 @@ def test_collection_resumes_at_url_level_but_checks_project_identity_per_coin(tm
     pd.testing.assert_frame_equal(first, second)
     assert first["status"].tolist() == ["readable", "project_match_unconfirmed"]
     assert len(journal.read_text().splitlines()) == 1
+    p = tmp_path / "prefetch.jsonl"
+    staged = A.collect(frame, p, stub, seeds=(journal,))
+    pd.testing.assert_frame_equal(staged, first)
+    assert p.read_text() == ""
+
+
+def test_journal_snapshot_can_skip_a_writer_open_tail(tmp_path):
+    p = tmp_path / "open.jsonl"
+    p.write_text(json.dumps({"source_url": URL, "status": "readable"}) + "\n" + '{"source_url":"part')
+    assert set(A.read_journal(p, allow_open_tail=True)) == {URL}
+    with pytest.raises(json.JSONDecodeError):
+        A.read_journal(p)
 
 
 def test_verified_split_gate_counts_positive_sites_and_locks_inputs(tmp_path):

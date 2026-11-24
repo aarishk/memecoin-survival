@@ -6,12 +6,13 @@ import hashlib
 import json
 import re
 from pathlib import Path
+from time import perf_counter
 
 from sklearn.metrics import average_precision_score
 
 from .config import Config
 from .finbert import run_finbert
-from .fixed_horizon import require_october_html, text_frame
+from .fixed_horizon import baseline, evaluate, prediction_scores, require_october_html, select_on_validation, text_frame
 from .lm import run_lm
 from .prompts import OUTCOME, TASK
 
@@ -39,10 +40,28 @@ def mask_names(frame):
     return masked
 
 
-def run(cfg: Config, name: str, masked=False, limit=None, backend="cuda"):
+def withhold_website_body(frame, *, finetuned=False):
+    """Give the predictor names and tickers, but no target website content."""
+    out = frame.copy()
+    held = out["split"].ne("train")
+    # For RAG, also remove target website text from the search query. The
+    # training-only index and the retrieved examples retain their full text.
+    names = out["name"].fillna("").astype(str)
+    symbols = out["symbol"].fillna("").astype(str)
+    out["retrieval_query"] = out["text"]
+    out.loc[held, "retrieval_query"] = (names + " " + symbols).str.strip()
+    out["text"] = "" if finetuned else out["text"].mask(held, "")
+    return out
+
+
+def run(cfg: Config, name: str, masked=False, limit=None, backend="cuda", name_only=False):
     """Use binary status, not survival-time classes; pin the base, adapter and retriever."""
     require_october_html(cfg)
     frame = text_frame(cfg)
+    if name_only and (masked or limit):
+        raise ValueError("The name-only comparison requires the full, unmasked split.")
+    if name_only:
+        frame = withhold_website_body(frame, finetuned=name == "finbert")
     if masked:
         if name not in RUNS or limit:
             raise ValueError("Masking requires a complete prompted model run.")
@@ -55,6 +74,8 @@ def run(cfg: Config, name: str, masked=False, limit=None, backend="cuda"):
     if name == "finbert":
         if limit:
             raise ValueError("FinBERT uses all frozen splits.")
+        if name_only:
+            cfg = Config(cfg.root / "name_only", seed=cfg.seed, models=cfg.models)
         cfg.finbert_epochs, cfg.finbert_max_len = 2, 192
         return run_finbert(cfg, frame, selection=average_precision_score)
 
@@ -62,7 +83,8 @@ def run(cfg: Config, name: str, masked=False, limit=None, backend="cuda"):
     # Resume only against the same data and model revisions. Limit/masking
     # outputs are separate from the full Q1–Q3 inputs.
     spec = json.dumps({"models": cfg.models[model], "embedding": EMBEDDING_REVISION, "seed": cfg.seed,
-                       "mode": name, "limit": limit, "masked": masked, "prompt": [TASK, OUTCOME],
+                       "mode": name, "limit": limit, "masked": masked, "name_only": name_only,
+                       "prompt": [TASK, OUTCOME],
                        "backend": backend, "retriever": cfg.retriever, "max_words": cfg.max_words,
                        "example_words": cfg.example_words, "n_icl": cfg.n_icl_examples,
                        "n_rag": cfg.n_rag_neighbours}, sort_keys=True)
@@ -71,9 +93,9 @@ def run(cfg: Config, name: str, masked=False, limit=None, backend="cuda"):
     rows += frame.loc[frame["split"].eq("train"), "survive"].to_csv(index=False)
     suffix = hashlib.sha256((spec + rows).encode()).hexdigest()[:12]
     model_cache = cfg.cache_dir
-    if masked or limit:
+    if masked or limit or name_only:
         # Point these files at independent directories, not the core comparison folder.
-        cfg = Config(cfg.root / ("masked" if masked else "smoke"), seed=cfg.seed,
+        cfg = Config(cfg.root / ("masked" if masked else "name_only" if name_only else "smoke"), seed=cfg.seed,
                      models=cfg.models, retriever=cfg.retriever)
     kwargs = {"limit": limit, "cache_suffix": f"_{suffix}", "retriever_revision": EMBEDDING_REVISION}
     if backend != "mlx":
@@ -87,12 +109,50 @@ def run(cfg: Config, name: str, masked=False, limit=None, backend="cuda"):
         scorer.close()
 
 
+def run_suite(cfg: Config, backend="mlx"):
+    """Finish a verified run in order, reusing only complete, correctly aligned scores."""
+    require_october_html(cfg)
+    rows = text_frame(cfg).set_index("token_id").sort_index()
+    expected = rows.loc[rows["split"].isin(["val", "test"]), "split"]
+    if not all((cfg.preds_dir / f"{n}.csv").is_file() for n in ("indicators", "tfidf_text")):
+        baseline(cfg)
+    for n in ("indicators", "tfidf_text"):
+        prediction_scores(cfg.preds_dir / f"{n}.csv", expected)
+
+    def complete(name, variant="core"):
+        pred_dir = cfg.preds_dir if variant == "core" else cfg.root / variant / "outputs" / "predictions"
+        path = pred_dir / f"{name}.csv"
+        if path.is_file():
+            prediction_scores(path, expected)
+            print(f"{variant}/{name}: verified completed file.")
+            return
+        begin = perf_counter()
+        run(cfg, name, backend=backend, masked=variant == "masked", name_only=variant == "name_only")
+        prediction_scores(path, expected)
+        with (cfg.out_dir / "model_run_log.jsonl").open("a") as stream:
+            stream.write(json.dumps({"model": name, "variant": variant, "backend": "torch" if name == "finbert" else backend,
+                                     "seconds": perf_counter() - begin, "val_and_test_coins": len(expected)}) + "\n")
+
+    for name in ("finbert", "qwen_zero", "fingpt_zero", "qwen_icl", "qwen_rag"):
+        complete(name)
+    choice = select_on_validation(cfg)
+    complete(choice["best_text_model"], "name_only")
+    complete(choice["best_prompted_model"], "masked")
+    return evaluate(cfg)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("name", choices=[*RUNS, "finbert"])
+    parser.add_argument("name", choices=[*RUNS, "finbert", "suite"])
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--mask", action="store_true")
+    parser.add_argument("--name-only", action="store_true", help="Run the Q1 body-withheld comparison separately.")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--backend", choices=["cuda", "mlx"], default="cuda")
     args = parser.parse_args()
-    run(Config(args.root), args.name, masked=args.mask, limit=args.limit, backend=args.backend)
+    if args.name == "suite":
+        if args.limit or args.mask or args.name_only:
+            parser.error("Use individual model commands for limits or ablations.")
+        run_suite(Config(args.root), backend=args.backend)
+    else:
+        run(Config(args.root), args.name, masked=args.mask, limit=args.limit, backend=args.backend, name_only=args.name_only)

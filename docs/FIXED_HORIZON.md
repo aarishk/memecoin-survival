@@ -48,6 +48,8 @@ python -m memesurv.october_archive --root "$VERIFIED_ROOT" --previous "$RUN_ROOT
 python -m memesurv.october_archive --root "$VERIFIED_ROOT" --previous "$RUN_ROOT" \
   --source-cache "$ORIGINAL_PROJECT_DATA/cache"
 python -m memesurv.october_archive --root "$VERIFIED_ROOT" --previous "$RUN_ROOT" \
+  --source-cache "$ORIGINAL_PROJECT_DATA/cache" --common-crawl
+python -m memesurv.october_archive --root "$VERIFIED_ROOT" --previous "$RUN_ROOT" \
   --source-cache "$ORIGINAL_PROJECT_DATA/cache" --stage
 python -m memesurv.fixed_horizon baseline --root "$VERIFIED_ROOT"
 ```
@@ -63,7 +65,9 @@ retains source URL, actual replay URL and date, and both hashes. No project webs
 
 The optional `--common-crawl` pass (install `surt` and `warcio`) tries unresolved URLs after
 the matching Wayback pass. It uses byte ranges from the October 3–16 Common Crawl, checks
-the exact archive response URL and WARC timestamp, and uses the same text criteria.
+the exact archive response URL and WARC timestamp, and uses the same text criteria. To reduce
+run time, a separate `--prefetch` invocation can warm that cache while the main Wayback job
+runs; the final `--common-crawl` pass still prefers validated Wayback text uniformly.
 
 Before models score any coins, staging freezes positive-site floors of 20 train, 10 validation,
 and 20 test, with a 300-coin validation set and about half of the verified coins in test. A result
@@ -127,6 +131,10 @@ Run `qwen_zero`, `qwen_icl`, `qwen_rag`, and `fingpt_zero` from
 `mlx-lm==0.32.2` in the project environment and pass `--backend mlx` for all four settings. It
 uses 4-bit affine quantization of the pinned base weights (FinGPT's existing adapter is merged
 first). The optional CUDA path uses bitsandbytes NF4; do not mix backend predictions in one run.
+For a staged October run, `python -m memesurv.fixed_horizon_models suite --root "$VERIFIED_ROOT"
+--backend mlx` runs the baselines, core models, validation-only selection, paired controls,
+and final evaluation in that order. The runner checks row alignment before skipping a completed
+file; interrupted prompted runs reuse the same per-coin journal.
 `finbert` also runs on CPU. The prompt asks about the two November checks. ICL and RAG draw only
 from training websites; invalid scores stay in the output. The runner pins pre-Oct-15 revisions:
 
@@ -141,5 +149,9 @@ from training websites; invalid scores stay in the output. The runner pins pre-O
 The primary Q2 contrast is FinGPT versus Qwen with the same zero-shot wording. It is not a
 causal test of financial pretraining: these are different base models. The FinBERT comparison
 uses the best Qwen setting on validation and is reported separately. The model code supports a
-name-masked prompted rerun in a separate output directory. Do not present optional LoRA,
-name-masking, or manual audit results unless actually completed.
+name-masked prompted rerun in a separate output directory. For Q1 the selected text model is
+also compared to its name/ticker-only setting: prompted runs omit the target website text;
+RAG also searches by name and ticker only, against the same training text index. FinBERT's
+identity-only version retrains from the same checkpoint using names/tickers in every split.
+`website_body_ablation.csv` compares both against the identical indicator score. Do not present
+optional LoRA, ablation, or manual audit results unless actually completed.

@@ -85,9 +85,49 @@ def replay_sensitivity(cfg: Config) -> pd.DataFrame:
                        "events_with_full_30day_recovery_window": len(full),
                        "traded_again_within_30days": int(full["traded_again_within_window"].sum())})
     result = pd.DataFrame(report)
-    result.to_csv(cfg.out_dir / "stage1" / "pool_duration_sensitivity.csv", index=False)
+    output = cfg.out_dir / "stage1"
+    result.to_csv(output / "pool_duration_sensitivity.csv", index=False)
+    if (output / "pool_duration_curve.csv").is_file():
+        plot_sensitivity(output, result)
     print(result.to_string(index=False))
     return result
+
+
+def plot_sensitivity(output: Path, counts: pd.DataFrame) -> None:
+    """One slide figure: the original duration curve and the sensitivity/recovery counts."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.ticker import PercentFormatter
+
+    curve = pd.read_csv(output / "pool_duration_curve.csv")
+    time, survival, lo, hi = (curve[c].to_numpy() for c in curve.columns)
+    fig, (left, right) = plt.subplots(1, 2, figsize=(11, 4.8), gridspec_kw={"width_ratios": (1.2, 1)})
+    left.step(time, survival, where="post", color="#007D91", linewidth=2)
+    left.fill_between(time, lo, hi, step="post", color="#007D91", alpha=0.16, label="95% interval")
+    left.set(title="Time until a confirmed 30-day spell", xlabel="Days since June 7, 2026",
+             ylabel="Share without a confirmed spell", ylim=(0, 1.04), xlim=(0, time[-1]))
+    left.yaxis.set_major_formatter(PercentFormatter(1))
+    left.legend(loc="lower left", frameon=False, fontsize=9)
+    event = counts["events"].to_numpy()
+    again = counts["traded_again_by_end"].to_numpy()
+    positions = np.arange(len(counts))
+    right.barh(positions, again, color="#007D91", label="Later $100+ day observed")
+    right.barh(positions, event - again, left=again, color="#B3C6CB", label="No later $100+ day observed")
+    for i, n in zip(positions, event):
+        right.text(n + 0.2, i, str(n), va="center", fontsize=10)
+    right.set(yticks=positions, yticklabels=[f"{d} days" for d in counts["spell_days"]],
+              xlabel="Pools with a confirmed spell", xlim=(0, 1 + max(event)), title="Sensitivity to the spell length")
+    right.invert_yaxis()
+    right.legend(loc="lower right", frameon=False, fontsize=8)
+    for ax in (left, right):
+        ax.spines[["top", "right"]].set_visible(False)
+    fig.suptitle("A sustained drop in trading volume was not always permanent", fontsize=15, weight="bold")
+    fig.text(.5, .045, f"{int(counts['pools'].iloc[0])} eligible pools sampled from November listings; "
+             "follow-up ended Nov 15. A spell is consecutive days below $100/day.", ha="center", fontsize=9)
+    fig.tight_layout(rect=(0, .09, 1, .92))
+    fig.savefig(output / "pool_duration_with_sensitivity.png", dpi=180, bbox_inches="tight")
+    plt.close(fig)
 
 
 def sample_pools(pairs: pd.DataFrame, seed: int) -> pd.DataFrame:

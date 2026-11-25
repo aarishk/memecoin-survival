@@ -190,3 +190,25 @@ RAG also searches by name and ticker only, against the same training text index.
 identity-only version retrains from the same checkpoint using names/tickers in every split.
 `website_body_ablation.csv` compares both against the identical indicator score. Do not present
 optional LoRA, ablation, or manual audit results unless actually completed.
+
+## Completed run (November 24, 2026)
+
+The full suite finished on one AMD ROCm backend with the pinned revisions above. `qwen_rag` and
+the two selected controls were run in separate fresh processes after a cross-model ROCm OOM; the
+prompt/scoring code hash, data and revisions were unchanged, and the retained prediction files
+were re-verified for row alignment. Timings: `control_run_log.jsonl`, `model_run_log.jsonl`.
+
+Validation AP (300 coins, 18 positives) chose `qwen_zero` as best text, prompted and Qwen model;
+selection was written to `validation_choice.json` before any test metric. On 448 test coins with
+20 positives and 20 positive site groups, all 2,000 paired site-bootstrap attempts were valid.
+The October indicators are the only clearly informative signal: AP 0.278 (95% CI 0.107–0.479),
+AUROC 0.735 (0.605–0.852). Every text model scores lower, and indicators plus the selected LM is
+worse (AP difference −0.199, CI −0.383 to −0.033; AUROC −0.101, −0.186 to −0.009). Withholding
+the target website body and masking names both produce intervals spanning zero. The run remains
+exploratory at 20 positive sites, and its AP is not full-cohort AP.
+
+Full tables and file references: `outputs/RESULTS.md` in the run root, with the underlying
+`model_metrics.csv`, `results.csv`, `website_body_ablation.csv`, `name_masking.csv`,
+`fixed_horizon_sensitivity.csv` and `numerical_metric_review.json`. No `results-v1` tag exists;
+instructor confirmation, team AI-use wording, a fresh independent review and a manual audit are
+still outstanding.

@@ -22,6 +22,16 @@ The frozen split is train 148 (20 positives), validation 300 (18), test 448 (20)
 positive site groups respectively. Twenty positive test sites meet the minimum but not the
 30-site target: all Q1–Q3 comparisons are exploratory. Do not redraw splits or add model trials.
 
+**Status (Nov 24, 17:45):** the AMD run is complete. All four prompted settings and the two
+selected controls were scored with the pinned pre-October checkpoints; validation AP chose
+`qwen_zero`; test evaluation and an independent numerical replay passed with 2,000/2,000 valid
+paired site-bootstrap resamples, 448/448 test coins and all 20 positive test sites. Indicators
+are the only clearly informative signal (AP 0.278, AUROC 0.735); no text model or combination
+beats them, and indicators + selected LM is worse (AP difference −0.199, CI −0.383 to −0.033).
+Tables and caveats: `outputs/RESULTS.md` in the run root. Still outstanding before any
+`results-v1` tag: instructor scope confirmation, team AI-use wording, fresh independent review
+and a manual audit. No test metric informed selection.
+
 **Model decision:** retain the pinned pre-October-15 checkpoints. The installed
 `qwen36-coder:iq3_xxs` identified Qwen3.6-35B-A3B; the subsequently resident
 `qwen38-coder:iq3_xxs` identifies Qwen3.8-27B. Both are 2026 checkpoints and are not eligible

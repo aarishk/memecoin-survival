@@ -1,5 +1,36 @@
 # How the whole system works: diagram and toy example
 
+## Current November-status system
+
+```mermaid
+flowchart LR
+  OCT["October 2024 market inputs"] --> IND["Six-predictor indicator baseline"]
+  ARCH["Verified October archive text"] --> SPLIT["Frozen site-grouped train / validation / test"]
+  SPLIT --> TRAIN["Training coins only"]
+  TRAIN --> FB["Binary FinBERT fine-tuning"]
+  TRAIN --> ICL["8 fixed labelled examples"]
+  TRAIN --> RAG["5 distinct retrieved training sites"]
+  SPLIT --> PROMPT["Held-out name, ticker and website text"]
+  ICL --> PROMPT
+  RAG --> PROMPT
+  PROMPT --> LLM["Pinned Qwen / FinGPT: Yes-No scores"]
+  IND --> EVAL["Validation AP selection; then paired test AP / AUROC"]
+  FB --> EVAL
+  LLM --> EVAL
+  NOV["Two November volume / liquidity checks"] --> LABEL["Binary both-check label"]
+  LABEL --> EVAL
+  LABEL -->|"training labels only"| TRAIN
+  POOL["Separate selected pools: complete June-November daily histories"] --> DUR["Descriptive time to confirmed 30-day low-volume spell"]
+```
+
+Training examples and retrieval may expose training outcomes, never held-out outcomes.
+Website-body withholding also removes the target body from a RAG query. Name masking and
+body withholding are dependence checks, not definitive leakage tests. Test results remain
+exploratory (20 positive sites); neither branch establishes permanent coin-wide cessation.
+See [`FIXED_HORIZON.md`](FIXED_HORIZON.md) for the exact outcomes and comparisons.
+
+## Historical lifetime system (not the current real-data pipeline)
+
 Oliver asked for this (round-2 feedback): "It would help to make a schematic diagram and/or toy
 example of how you see the whole system working." Use it for the slides. GitHub renders the diagram
 below, and you can export it as a PNG at mermaid.live.

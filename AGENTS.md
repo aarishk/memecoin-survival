@@ -1,5 +1,11 @@
 # Meme coin survival with financial language models (CMPT 983, Fall 2026)
 
+**Current scope (Nov 24):** follow `docs/FIXED_HORIZON.md` and the current-run checklist at the
+top of `docs/PLAN.md`. The lifetime/A–D/C-index design below is historical, not the real-data
+experiment. Predict both November trading checks from verified October inputs; keep the
+selected-pool duration analysis separate. Do not infer cessation dates or use post-cutoff models.
+The instructor's acceptance of this narrower scope is not yet recorded.
+
 Team: Aarish Kapila (repo owner, integration, survival pipeline), Dhwani Patel (fine-tuned models),
 [first name] Arora (prompted LLMs). Build week: Mon Nov 23 – Sun Nov 29, 2026.
 Final presentations: Dec 7 or Dec 9, 2026.

@@ -356,6 +356,9 @@ def evaluate_body_withheld(cfg, path, expected, test_scores, frame, best):
             raise ValueError("No usable site-group bootstrap resamples for the body-withheld check.")
         lo, hi = np.percentile(delta, [2.5, 97.5])
         report.append({"model": best, "metric": metric, "n_test": len(t), "confirmed_test": int(t["survive"].sum()),
+                       "n_expected_test": int(expected.eq("test").sum()),
+                       "positive_test_sites": positive_site_count(frame, common.index),
+                       "bootstrap_attempts": cfg.n_boot, "bootstrap_resamples": len(delta),
                        "n_missing_name_only": len(test_scores) - len(t), "identity_only": values[old],
                        "with_body": values[new], "difference": values[new] - values[old],
                        "difference_lo": lo, "difference_hi": hi})
@@ -457,6 +460,9 @@ def evaluate(cfg: Config) -> pd.DataFrame:
                 for m, row in observed.items():
                     ci = np.percentile(np.subtract(mb[m]["masked"], mb[m][prompted]), [2.5, 97.5])
                     out.append({"model": prompted, "metric": m, "n_test": len(mt), "unmasked": row[prompted],
+                                "n_expected_test": expected_test, "confirmed_test": int(mt["survive"].sum()),
+                                "positive_test_sites": positive_site_count(frame, sub.index),
+                                "bootstrap_attempts": cfg.n_boot, "bootstrap_resamples": len(mb[m][prompted]),
                                 "masked": row["masked"], "difference": row["masked"] - row[prompted],
                                 "difference_lo": ci[0], "difference_hi": ci[1]})
                 pd.DataFrame(out).to_csv(cfg.out_dir / "name_masking.csv", index=False)

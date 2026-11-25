@@ -1,12 +1,14 @@
-# Predicting meme coin survival with financial LLMs
+# Predicting November memecoin trading status from October inputs
 
 > **Build-week analysis:** see [`docs/FIXED_HORIZON.md`](docs/FIXED_HORIZON.md) for the two-snapshot
 > November-status experiment and the separate, shorter pool-duration study. The full-cohort
 > exact-date design in `docs/PLAN.md` remains separate. Website comparisons use verified October
 > captures from Wayback and Common Crawl, not the released HTML copies with uncertain dates.
 
-Course project question: how long do the meme coins trading in October 2024 keep trading,
-and does saved website text improve on the October 2024 market and site indicators?
+Course project question: does verified October 2024 website text improve prediction of both
+November 2026 trading checks beyond October market indicators? This is an exploratory status
+prediction study, not coin-lifetime estimation. Instructor acceptance of the revised scope
+has not yet been recorded.
 
 - **Inputs (October 2024):** the MemeChain dataset (Mongardini & Mei, 2026), Zenodo record 18246856.
 - **Current outcomes:** meeting both November DEX Screener checks for the prediction questions;
@@ -27,6 +29,9 @@ and `outputs_demo/` under the chosen root; these are not real labels or results.
 binary demo used that root, pass `--root` with a fresh directory rather than reusing its caches.
 
 ## Quick start (Google Colab)
+
+This section describes the historical lifetime scaffold, not the current AMD experiment.
+Use [`docs/PC_HANDOFF.md`](docs/PC_HANDOFF.md) for the frozen study.
 
 1. Add a Drive shortcut so the shared data is available at `MyDrive/memecoin_survival/project_data`.
    If your shortcut differs, set `MEMESURV_DATA_ROOT` to its absolute path.
@@ -51,16 +56,15 @@ Everything is saved under `project_data/` on Drive, and every long step resumes 
 
 | Name in `predictions/` | What it is |
 |---|---|
-| `cox` | Cox regression on the 17 October 2024 indicators |
+| `indicators` | Logistic regression on six October market/deployment predictors |
+| `tfidf_text` | Training-only TF-IDF/logistic regression text benchmark |
 | `finbert` | FinBERT fine-tuned on website text |
 | `fingpt_zero` | FinGPT (Llama-2-7B + LoRA), zero-shot |
 | `qwen_zero`, `qwen_icl`, `qwen_rag` | Qwen2.5-7B-Instruct: zero-shot, with 8 fixed examples, with 5 retrieved similar sites |
-| `finma_zero` (optional) | FinMA-7B-full, zero-shot |
-| `llama70b_zero` (optional) | Llama-3.3-70B on Groq, zero-shot |
-| `ensemble` | Rank average of the Cox score and the text model selected on validation C-index (integration deliverable) |
+| `indicators_plus_lm` | Rank average of indicators and the text model selected on validation AP |
 
-The A–D contract is in PLAN §4. Text model scores are the expected category indices; the Cox
-score is minus partial hazard. Higher scores always predict longer survival.
+Prompted scores are the normalized next-token Yes/No share, not calibrated probabilities.
+Higher scores predict meeting both checks. No optional newer-model trials enter this backtest.
 
 ## Method notes worth knowing
 
@@ -70,10 +74,10 @@ score is minus partial hazard. Higher scores always predict longer survival.
   re-checked one by one. Otherwise live coins could be missed.
 - **Splits.** Coins sharing a website (same domain or identical text) stay in one split, so no
   model sees a test site in training or as a RAG neighbour. The split is created once and kept.
-- **Readable sites only.** Parked domains, error pages and JavaScript-only pages are filtered out.
-  Whether a site was saved at all is a feature of the warning-sign model instead.
-- **Fair comparison.** Every model is scored on the same test coins using paired C-index
-  bootstraps (2,000 for real runs). Missing predictions and parse failures are counted.
+- **Readable verified sites only.** Archive recovery selects a nonrepresentative subset.
+  The frozen test has 448 coins and 20 positive sites; results remain exploratory.
+- **Fair comparison.** AP is primary and AUROC secondary, using paired site-group
+  bootstraps (2,000 attempts). Missing predictions, valid resamples and control coverage are reported.
 
 ## Troubleshooting
 

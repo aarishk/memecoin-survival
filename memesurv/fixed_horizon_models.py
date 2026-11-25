@@ -28,6 +28,13 @@ RUNS = {"qwen_zero": ("qwen", "zero"), "qwen_icl": ("qwen", "icl"), "qwen_rag": 
 BACKENDS = ("cuda", "mlx", "rocm")
 
 
+def prompt_code_hash():
+    """Identify the prompt, example selection and scoring implementations for resume."""
+    source = Path(__file__).parent
+    files = ("fixed_horizon_models.py", "lm.py", "prompts.py", "retrieval.py", "local_mlx.py")
+    return hashlib.sha256(b"".join((source / name).read_bytes() for name in files)).hexdigest()
+
+
 def validate_backend(torch, backend):
     hip = getattr(torch.version, "hip", None)
     if backend in ("cuda", "rocm") and not torch.cuda.is_available():
@@ -121,7 +128,7 @@ def run(cfg: Config, name: str, masked=False, limit=None, backend="cuda", name_o
     # outputs are separate from the full Q1–Q3 inputs.
     spec = json.dumps({"models": cfg.models[model], "embedding": EMBEDDING_REVISION, "seed": cfg.seed,
                        "mode": name, "limit": limit, "masked": masked, "name_only": name_only,
-                       "prompt": [TASK, OUTCOME],
+                       "prompt": [TASK, OUTCOME], "code_sha256": prompt_code_hash(),
                        "backend": backend, "retriever": cfg.retriever, "max_words": cfg.max_words,
                        "example_words": cfg.example_words, "n_icl": cfg.n_icl_examples,
                        "n_rag": cfg.n_rag_neighbours}, sort_keys=True)
@@ -154,6 +161,14 @@ def run_suite(cfg: Config, backend="mlx"):
     marker = cfg.out_dir / "prompted_backend.txt"
     if marker.is_file() and marker.read_text().strip() != backend:
         raise ValueError("Use a new run root to switch the prompted backend; don't mix its predictions.")
+    code_marker = cfg.out_dir / "prompted_code_sha256.txt"
+    digest = prompt_code_hash()
+    if code_marker.is_file():
+        if code_marker.read_text().strip() != digest:
+            raise ValueError("Prompt/scoring code changed; use a new run root, not stale predictions.")
+    elif any((cfg.preds_dir / f"{name}.csv").is_file() for name in RUNS):
+        raise ValueError("Prompt/scoring code changed or is unrecorded; use a new run root.")
+    code_marker.write_text(digest + "\n")
     marker.write_text(backend + "\n")
     if not all((cfg.preds_dir / f"{n}.csv").is_file() for n in ("indicators", "tfidf_text")):
         baseline(cfg)

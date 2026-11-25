@@ -42,6 +42,4 @@ class Retriever:
         sims = q @ self._index.T
         sims = np.asarray(sims.todense()) if hasattr(sims, "todense") else np.asarray(sims)
         k = min(k, sims.shape[1])
-        top = np.argpartition(-sims, k - 1, axis=1)[:, :k]
-        order = np.take_along_axis(sims, top, axis=1).argsort(axis=1)[:, ::-1]
-        return np.take_along_axis(top, order, axis=1).tolist()
+        return np.argsort(-sims, axis=1, kind="stable")[:, :k].tolist()

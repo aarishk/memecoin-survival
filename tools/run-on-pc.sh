@@ -23,11 +23,19 @@ if [[ ! -f SHA256SUMS || ! -f code/memesurv/prompts.py || ! -f run/outputs/html_
 fi
 sha256sum --quiet -c SHA256SUMS
 
-if [[ ! -x .venv/bin/python ]]; then
+interpreter="$bundle/.venv/bin/python"
+if [[ ! -x "$interpreter" ]]; then
   interpreter=${PYTHON_BIN:-python3}
   if [[ -z ${PYTHON_BIN:-} ]] && command -v python3.12 >/dev/null; then
     interpreter=python3.12
   fi
+fi
+if ! "$interpreter" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))'; then
+  echo "Use Python 3.12 for these pinned dependencies; set PYTHON_BIN to its executable." >&2
+  echo "If .venv already exists with a different Python, use a fresh handoff directory." >&2
+  exit 2
+fi
+if [[ ! -x .venv/bin/python ]]; then
   "$interpreter" -m venv .venv
 fi
 py="$bundle/.venv/bin/python"

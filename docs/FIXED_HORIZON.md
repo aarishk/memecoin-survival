@@ -5,6 +5,10 @@ tests which coins met **both** November volume and liquidity checks. Section 4 o
 describes the original exact-date experiment; no unobserved stop dates or A–D labels are filled in.
 The results here use a separate data root so neither experiment overwrites the existing caches.
 
+This is the primary real-data project, not a completed coin-lifetime model. State that scope in
+the title, research questions and conclusions, not only limitations. The instructor requested
+time-to-event analysis; acceptance of this narrower scope must be confirmed separately.
+
 Why narrower: the two snapshots are observations taken roughly eight days apart, not dates
 of cessation. No usable Dune credits were available; the free
 [GeckoTerminal pool history](https://docs.coingecko.com/reference/pool-ohlcv-contract-address)
@@ -163,7 +167,11 @@ For a staged October run, `python -m memesurv.fixed_horizon_models suite --root 
 and final evaluation in that order. The runner checks row alignment before skipping a completed
 file; interrupted prompted runs reuse the same per-coin journal.
 `finbert` also runs on CPU. The prompt asks about the two November checks. ICL and RAG draw only
-from training websites; invalid scores stay in the output. The runner pins pre-Oct-15 revisions:
+from training websites; invalid scores stay in the output. RAG ranks all training coin texts,
+keeps the best-matching coin from each site group, and takes five distinct groups. Similarity
+ties follow token-ID order, without using labels to choose a representative. The prompt/scorer/
+retrieval code hash isolates changed journals and prevents reuse of completed prompted files
+from a different implementation. The runner pins pre-Oct-15 revisions:
 
 | Component | Pinned Hugging Face revision | Timing evidence |
 |---|---|---|

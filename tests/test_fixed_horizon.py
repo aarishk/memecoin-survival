@@ -113,8 +113,13 @@ def test_evaluation_reports_pending_then_pairs_complete_model_rows(prepared):
     name_only.mkdir(parents=True)
     source.assign(score=1 - source["score"]).to_csv(name_only / f"{choice['best_text_model']}.csv", index=False)
     H.evaluate(cfg)
-    assert pd.read_csv(cfg.out_dir / "name_masking.csv")["n_test"].eq(39).all()
-    assert pd.read_csv(cfg.out_dir / "website_body_ablation.csv")["n_test"].eq(39).all()
+    for name in ("name_masking.csv", "website_body_ablation.csv"):
+        control = pd.read_csv(cfg.out_dir / name)
+        assert control["n_test"].eq(39).all()
+        assert control["n_expected_test"].eq(40).all()
+        assert control["positive_test_sites"].gt(0).all()
+        assert control["bootstrap_attempts"].eq(cfg.n_boot).all()
+        assert control["bootstrap_resamples"].between(1, cfg.n_boot).all()
     source.iloc[1:].to_csv(cfg.preds_dir / "qwen_icl.csv", index=False)
     with pytest.raises(ValueError, match="every fixed val/test coin"):
         H.evaluate(cfg)
@@ -186,18 +191,23 @@ def test_pinned_run_leaves_ablation_outside_the_core_folder(prepared, monkeypatc
         return cfg.root, cache_suffix
 
     monkeypatch.setattr(M, "run_lm", fake_runner)
-    root, orig = M.run(cfg, "qwen_rag")
-    masked_root, mask_tag = M.run(cfg, "qwen_rag", masked=True)
+    backend = "rocm" if torch.version.hip else "cuda"
+    root, orig = M.run(cfg, "qwen_rag", backend=backend)
+    masked_root, mask_tag = M.run(cfg, "qwen_rag", masked=True, backend=backend)
     assert root == cfg.root and masked_root == cfg.root / "masked" and orig != mask_tag
-    name_root, name_tag = M.run(cfg, "qwen_rag", name_only=True)
+    name_root, name_tag = M.run(cfg, "qwen_rag", name_only=True, backend=backend)
     assert name_root == cfg.root / "name_only" and name_tag not in (orig, mask_tag)
+    monkeypatch.setattr(M, "prompt_code_hash", lambda: "changed scoring implementation")
+    _, revised_tag = M.run(cfg, "qwen_rag", backend=backend)
+    assert revised_tag != orig
 
 
 def test_name_only_preserves_training_examples_but_never_searches_with_target_website():
     from memesurv.lm import retrieved_examples
 
     rows = pd.DataFrame({"split": ["train", "val", "test"], "text": ["training body", "validation body", "test body"],
-                         "name": ["Example", "Validator", "Tester"], "symbol": ["TRN", "VAL", "TST"]})
+                         "name": ["Example", "Validator", "Tester"], "symbol": ["TRN", "VAL", "TST"],
+                         "site_group": ["training", "validation", "test"]})
     out = M.withhold_website_body(rows)
     assert out["text"].tolist() == ["training body", "", ""]
     assert M.withhold_website_body(rows, finetuned=True)["text"].eq("").all()
@@ -210,6 +220,42 @@ def test_name_only_preserves_training_examples_but_never_searches_with_target_we
     targets = out[out["split"].ne("train")]
     references = retrieved_examples(AvoidLeak(), out[out["split"].eq("train")], targets, 1)
     assert [docs[0]["text"] for docs in references] == ["training body", "training body"]
+
+
+def test_rag_returns_five_distinct_sites_using_each_sites_best_matching_coin():
+    from memesurv.lm import retrieved_examples
+
+    train = pd.DataFrame({"token_id": list("abcdefg"), "site_group": ["same", "same", "b", "c", "d", "e", "f"],
+                          "text": [f"training body {i}" for i in range(7)]})
+    queries = pd.DataFrame({"text": ["held-out website"]})
+
+    class Ranked:
+        def query(self, texts, k):
+            assert texts == ["held-out website"] and k == len(train)
+            return [[1, 0, 2, 3, 4, 5, 6]]
+
+    examples = retrieved_examples(Ranked(), train, queries, 5)[0]
+    assert [row["token_id"] for row in examples] == list("bcdef")
+    assert len({row["site_group"] for row in examples}) == 5
+
+
+def test_retrieval_ties_preserve_training_order():
+    from memesurv.retrieval import Retriever
+
+    retriever = Retriever("tfidf")
+    retriever._index = np.ones((7, 2))
+    retriever._embed = lambda texts: np.ones((len(texts), 2))
+    assert retriever.query(["query"], 5) == [[0, 1, 2, 3, 4]]
+
+
+def test_verified_common_core_cannot_drop_one_of_twenty_positive_sites(tmp_path):
+    cfg = Config(tmp_path)
+    pd.DataFrame().to_parquet(cfg.cache("capture_manifest.parquet"))
+    frame = pd.DataFrame({"survive": [1] * 20 + [0],
+                          "site_group": [f"site{i}" for i in range(21)]})
+    H.require_positive_sites(cfg, frame, frame.index, 20, "test")
+    with pytest.raises(ValueError, match="19 positive site groups"):
+        H.require_positive_sites(cfg, frame, frame.index[1:], 20, "test")
 
 
 def test_suite_selects_before_controls_and_resumes_complete_files(prepared, monkeypatch):
@@ -236,6 +282,12 @@ def test_suite_selects_before_controls_and_resumes_complete_files(prepared, monk
     assert len(completed) == 7
     with pytest.raises(ValueError, match="don't mix"):
         M.run_suite(cfg, backend="rocm")
+    (cfg.out_dir / "prompted_code_sha256.txt").write_text("older prompt implementation\n")
+    with pytest.raises(ValueError, match="code changed"):
+        M.run_suite(cfg)
+    (cfg.out_dir / "prompted_code_sha256.txt").unlink()
+    with pytest.raises(ValueError, match="unrecorded"):
+        M.run_suite(cfg)
 
 
 def test_rocm_backend_rejects_incompatible_pytorch():

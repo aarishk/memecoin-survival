@@ -137,10 +137,18 @@ def fixed_examples(train: pd.DataFrame, n: int, seed: int) -> list[dict]:
 
 
 def retrieved_examples(retriever: Retriever, train: pd.DataFrame, queries: pd.DataFrame, k: int) -> list[list[dict]]:
-    """For each query coin, its k most similar training websites (RAG)."""
+    """Take the best-matching coin from each of k distinct training site groups."""
     recs = train.to_dict("records")
     query_strings = queries.get("retrieval_query", queries["text"]).tolist()
-    return [[recs[i] for i in idx] for idx in retriever.query(query_strings, k)]
+    result = []
+    for ranked in retriever.query(query_strings, len(recs)):
+        sites = {}
+        for i in ranked:
+            sites.setdefault(recs[i]["site_group"], recs[i])
+            if len(sites) == k:
+                break
+        result.append(list(sites.values()))
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -168,6 +176,7 @@ def run_lm(cfg: Config, df: pd.DataFrame, model_name: str, mode: str = "zero",
         fixed = fixed_examples(train, cfg.n_icl_examples, cfg.seed)
         examples_for = [fixed] * len(target)
     elif mode == "rag":
+        train = train.sort_values("token_id").reset_index(drop=True)
         retriever = Retriever(cfg.retriever, revision=retriever_revision).fit(train["text"].tolist())
         examples_for = retrieved_examples(retriever, train, target, cfg.n_rag_neighbours)
 

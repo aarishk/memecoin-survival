@@ -1,0 +1,4 @@
+registered_utc: 2026-11-26T05:20:51Z
+note: re-registered before any computation to correct the date field label (Vancouver date, not UTC)
+ab3a1b056a59a1976ebc92452e8ad219b016998b1a5318f2b595dc543952cff6  preregistration.md
+5a73c748c0851d7e861468dbde7d0e17761cff384fc9ac7711e714be5afe6d9a  analysis_plan.json

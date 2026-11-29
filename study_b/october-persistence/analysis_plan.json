@@ -1,0 +1,34 @@
+{
+  "registered_local_date_vancouver": "2026-11-25",
+  "status": "secondary analyses; primary result unchanged",
+  "inputs": {
+    "design": "../october-duration/design.json",
+    "rows": "../october-duration/duration_rows.json",
+    "valued_days": "../october-duration/valued_swap_days.json.gz",
+    "logs": "../october-duration/logs/"
+  },
+  "days": {"start_inclusive_utc": "2024-10-08", "landmark_utc": "2024-10-15", "end_exclusive_utc": "2026-11-16",
+           "followup_days": 762},
+  "primary_threshold_usd": 100,
+  "primary_spell_days": 30,
+  "reporting_gate": {"min_eligible": 20, "min_events": 5},
+  "median_ci": "invert pointwise log(-log) Greenwood band (lifelines default), as for the primary",
+  "analyses": {
+    "A1_bounds": {"null_as": ["qualifying", "not_qualifying"], "resolved_if": "identical duration() output"},
+    "A2_thresholds_usd": [95, 100, 105],
+    "A2_rule": "stored point estimate usd >= T; no new prices",
+    "A2_near_band_fraction": 0.02,
+    "A3_min_swaps_per_day": 2,
+    "A3_swap_counted_if": "Swap log with nonzero WETH amount",
+    "A3_null_rule": "original (null in follow-up => unresolved)",
+    "A4_recurrence": {"return": "first qualifying day after confirmation",
+                      "gap_spell_days": 30, "censor_day": 762},
+    "A5_memechain_style_window_utc": ["2024-12-16", "2025-01-15"],
+    "A5_populations": ["primary_24", "all_91_covered"],
+    "A6_spell_lengths": [14, 30, 60],
+    "A6_at_risk_days": [0, 90, 180, 365, 540, 762]
+  },
+  "not_allowed": ["Cox", "AFT", "Weibull", "cross-chain comparison", "coin lifetime claims",
+                  "calling any last observed date death", "A-D categories",
+                  "changing any rule after seeing these outcomes"]
+}

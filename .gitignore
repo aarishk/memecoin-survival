@@ -20,3 +20,7 @@ venv/
 .DS_Store
 .vscode/
 .idea/
+
+# Local Python environment and raw research data
+.venv312/
+data/

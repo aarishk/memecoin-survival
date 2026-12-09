@@ -1,13 +1,13 @@
 # Do Meme Coins Last? Two Years, Two Studies
 
-**CMPT 419/983x — Fintech & AI (Simon Fraser University)**
+**CMPT 419/983x - Fintech & AI (Simon Fraser University)**
 Team: Aarish Kapila, Dhwani Patel, Arora · Instructor: Prof. Oliver Schulte
 
 This repository tracks October 2024 meme coins for ~25 months through November 2026 using **two strictly separate studies** built on free, verifiable public data. Both studies start from the same published October 2024 cohort of **20,692 meme coins** ([MemeChain](https://arxiv.org/abs/2601.22185), Mongardini & Mei, 2026) and never mix samples, metrics, or claims.
 
 ---
 
-## Study A — Predicting November 2026 Trading Status (`memesurv/`, `study_a/`)
+## Study A - Predicting November 2026 Trading Status (`memesurv/`, `study_a/`)
 
 **Question:** Can October 2024 market indicators and verified October 2024 project websites predict which meme coins are still actively trading two years later?
 
@@ -32,12 +32,12 @@ This repository tracks October 2024 meme coins for ~25 months through November 2
 
 ---
 
-## Study B — Ethereum Daily Trading Duration & Comebacks (`study_b/`)
+## Study B - Ethereum Daily Trading Duration & Comebacks (`study_b/`)
 
 **Question:** How long do active Ethereum meme coins trade across Uniswap V2+V3 WETH pools before their first 30-day quiet spell, and what do comebacks look like?
 
 * **Sample:** Random sample of **500** October 2024 Ethereum tokens (seeds 984 + 985; **498** complete, 2 excluded at the V3 300-call cap). **198** tokens were active in week 1 (≥$100 on ≥1 day during Oct 8–14, 2024) and followed day by day for **762 days** (Oct 15, 2024 – Nov 15, 2026).
-* **Data & source gate:** Raw Ethereum `Swap` logs via Etherscan + historical ETH/USD prices via DefiLlama. We tested free daily candles from Trading Strategy against 94 complete V2/WETH pools under a pre-registered 5-gate check; it **failed 4 of 5 gates (NO-GO)** — including 127 missed ≥$100 days and mismatches up to $854 vs. $9 — so we rejected it and used exact on-chain swap logs.
+* **Data & source gate:** Raw Ethereum `Swap` logs via Etherscan + historical ETH/USD prices via DefiLlama. We tested free daily candles from Trading Strategy against 94 complete V2/WETH pools under a pre-registered 5-gate check; it **failed 4 of 5 gates (NO-GO)** - including 127 missed ≥$100 days and mismatches up to $854 vs. $9 - so we rejected it and used exact on-chain swap logs.
 * **Pre-registration:** All five Study B phases (`october-persistence`, `october-venues`, `october-expansion`, `october-returns`, and `tradingstrategy-validation`) were pre-registered and SHA-256 locked prior to running analysis.
 
 ### Verified Headline Results (`n = 198` active Ethereum tokens, Uniswap V2+V3 WETH pools)

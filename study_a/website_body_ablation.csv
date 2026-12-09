@@ -1,0 +1,3 @@
+model,metric,n_test,confirmed_test,n_expected_test,positive_test_sites,bootstrap_attempts,bootstrap_resamples,n_missing_name_only,identity_only,with_body,difference,difference_lo,difference_hi
+qwen_zero,average_precision,448,20,448,20,2000,2000,0,0.0738446295036624,0.07991361206334538,0.006068982559682981,-0.06917761399757835,0.07893992142290075
+qwen_zero,roc_auc,448,20,448,20,2000,2000,0,0.6077686915887852,0.6338785046728972,0.026109813084111977,-0.1117610846097266,0.1555328277839057

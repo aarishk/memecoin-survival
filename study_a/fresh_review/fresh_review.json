@@ -1,0 +1,59 @@
+{
+  "rows_per_core_file": {
+    "finbert": 748,
+    "fingpt_zero": 748,
+    "indicators": 748,
+    "qwen_icl": 748,
+    "qwen_rag": 748,
+    "qwen_zero": 748,
+    "tfidf_text": 748
+  },
+  "parse_failures": {
+    "finbert": 0,
+    "fingpt_zero": 0,
+    "indicators": 0,
+    "qwen_icl": 0,
+    "qwen_rag": 0,
+    "qwen_zero": 0,
+    "tfidf_text": 0
+  },
+  "validation": {
+    "n": 300,
+    "positives": 18,
+    "ap": {
+      "qwen_zero": 0.10004212401829538,
+      "qwen_icl": 0.05332231503513252,
+      "qwen_rag": 0.05546696453008808,
+      "fingpt_zero": 0.0743558418061104,
+      "finbert": 0.04031793758590652
+    },
+    "best_text_model": "qwen_zero",
+    "best_prompted_model": "qwen_zero",
+    "best_qwen": "qwen_zero",
+    "max_abs_ap_diff_vs_recorded": 6.938893903907228e-18,
+    "choice_matches_recorded": true
+  },
+  "test": {
+    "coins": 448,
+    "positives": 20,
+    "positive_sites": 20,
+    "site_groups": 445
+  },
+  "max_abs_diff_own_vs_sklearn": 1.1102230246251565e-16,
+  "valid_resamples": {
+    "42": 2000,
+    "20261125": 2000
+  },
+  "model_metrics_max_abs_diff_vs_recorded": 1.1102230246251565e-16,
+  "paired_max_abs_diff_vs_recorded": 1.6653345369377348e-16,
+  "controls_max_abs_diff_vs_recorded": 2.220446049250313e-16,
+  "verdict": {
+    "validation_choice_reproduced": true,
+    "all_448_test_coins_and_20_positive_sites": true,
+    "2000_valid_resamples": true,
+    "model_metrics_match": true,
+    "paired_results_match": true,
+    "controls_match": true,
+    "own_metrics_match_sklearn": true
+  }
+}

@@ -1,0 +1,2 @@
+registered_utc: 2026-11-26T05:25:58Z
+d8fcf981588e68263bb87b466b3166351fa0daeedce251727307e7033c7ee25a  preregistration.md

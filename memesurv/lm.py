@@ -41,7 +41,8 @@ def answer_token_ids(tok) -> tuple[list[int], list[int]]:
 class YesNoScorer:
     def __init__(self, model_id: str, adapter_id: str | None = None, style: str = "chat",
                  revision: str | None = None, tokenizer_fallback: str | None = None,
-                 four_bit: bool | None = None, max_prompt_tokens: int = 3500, **_):
+                 four_bit: bool | None = None, max_prompt_tokens: int = 3500,
+                 adapter_revision: str | None = None, device_map=None, use_safetensors=None, **_):
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -58,11 +59,13 @@ class YesNoScorer:
         cuda = torch.cuda.is_available()
         four_bit = cuda if four_bit is None else four_bit
         kwargs = {"revision": revision}
+        if use_safetensors is not None:
+            kwargs["use_safetensors"] = use_safetensors
         if four_bit:                                   # fits a 7B model on a free Colab T4
             from transformers import BitsAndBytesConfig
             kwargs["quantization_config"] = BitsAndBytesConfig(
                 load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.float16)
-            kwargs["device_map"] = "auto"
+            kwargs["device_map"] = "auto" if device_map is None else device_map
             self.model = AutoModelForCausalLM.from_pretrained(model_id, **kwargs)
         elif cuda:
             try:
@@ -75,7 +78,7 @@ class YesNoScorer:
             self.model = AutoModelForCausalLM.from_pretrained(model_id, **kwargs)
         if adapter_id:
             from peft import PeftModel
-            self.model = PeftModel.from_pretrained(self.model, adapter_id)
+            self.model = PeftModel.from_pretrained(self.model, adapter_id, revision=adapter_revision)
         self.model.eval()
         self.device = next(self.model.parameters()).device
         self.yes_ids, self.no_ids = answer_token_ids(self.tok)
@@ -90,12 +93,7 @@ class YesNoScorer:
             return self.tok(text, return_tensors="pt", add_special_tokens=False)
         return self.tok(as_instruction_prompt(user_prompt), return_tensors="pt")
 
-    def score(self, build_prompt) -> tuple[float, float, int]:
-        """build_prompt(max_words_scale) -> user prompt. Shrinks the text until it fits.
-
-        Returns (P(yes) share, probability mass on yes+no, prompt tokens).
-        """
-        torch = self.torch
+    def _fit_prompt(self, build_prompt):
         scale = 1.0
         while True:
             enc = self.encode(build_prompt(scale))
@@ -105,13 +103,20 @@ class YesNoScorer:
             scale *= 0.75
         if n > self.max_prompt_tokens:                 # last resort: keep the end, which holds the question
             enc = {k: v[:, -self.max_prompt_tokens:] for k, v in enc.items()}
+        return enc
+
+    def score(self, build_prompt) -> tuple[float, float, int]:
+        """Return (P(yes) share, probability mass on yes+no, prompt tokens)."""
+        torch = self.torch
+        enc = self._fit_prompt(build_prompt)
         enc = {k: v.to(self.device) for k, v in enc.items() if k in ("input_ids", "attention_mask")}
         with torch.no_grad():
-            logits = self.model(**enc).logits[0, -1].float()
+            logits = self.model(**enc, logits_to_keep=1).logits[0, -1].float()
         probs = torch.softmax(logits, dim=-1)
         p_yes = probs[self.yes_ids].sum().item()
         p_no = probs[self.no_ids].sum().item()
-        return p_yes / (p_yes + p_no + 1e-12), p_yes + p_no, int(n)
+        mass = p_yes + p_no
+        return p_yes / mass if np.isfinite(mass) and mass > 0 else float("nan"), mass, enc["input_ids"].shape[1]
 
     def close(self):
         del self.model
@@ -132,16 +137,26 @@ def fixed_examples(train: pd.DataFrame, n: int, seed: int) -> list[dict]:
 
 
 def retrieved_examples(retriever: Retriever, train: pd.DataFrame, queries: pd.DataFrame, k: int) -> list[list[dict]]:
-    """For each query coin, its k most similar training websites (RAG)."""
+    """Take the best-matching coin from each of k distinct training site groups."""
     recs = train.to_dict("records")
-    return [[recs[i] for i in idx] for idx in retriever.query(queries["text"].tolist(), k)]
+    query_strings = queries.get("retrieval_query", queries["text"]).tolist()
+    result = []
+    for ranked in retriever.query(query_strings, len(recs)):
+        sites = {}
+        for i in ranked:
+            sites.setdefault(recs[i]["site_group"], recs[i])
+            if len(sites) == k:
+                break
+        result.append(list(sites.values()))
+    return result
 
 
 # ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
 def run_lm(cfg: Config, df: pd.DataFrame, model_name: str, mode: str = "zero",
-           splits: tuple = ("val", "test"), scorer: YesNoScorer | None = None, limit: int | None = None) -> pd.DataFrame:
+           splits: tuple = ("val", "test"), scorer: YesNoScorer | None = None, limit: int | None = None,
+           cache_suffix: str = "", retriever_revision: str | None = None) -> pd.DataFrame:
     """Score validation and test coins with one model in one mode. Resumable.
 
     df: output of splits.text_frame (token_id, split, survive, text, name, symbol).
@@ -161,10 +176,11 @@ def run_lm(cfg: Config, df: pd.DataFrame, model_name: str, mode: str = "zero",
         fixed = fixed_examples(train, cfg.n_icl_examples, cfg.seed)
         examples_for = [fixed] * len(target)
     elif mode == "rag":
-        retriever = Retriever(cfg.retriever).fit(train["text"].tolist())
+        train = train.sort_values("token_id").reset_index(drop=True)
+        retriever = Retriever(cfg.retriever, revision=retriever_revision).fit(train["text"].tolist())
         examples_for = retrieved_examples(retriever, train, target, cfg.n_rag_neighbours)
 
-    cache = cfg.cache(f"lm_{tag}.jsonl")
+    cache = cfg.cache(f"lm_{tag}{cache_suffix}.jsonl")
     done = {}
     if cache.exists():
         for line in open(cache):
@@ -189,7 +205,8 @@ def run_lm(cfg: Config, df: pd.DataFrame, model_name: str, mode: str = "zero",
                                              max(40, int(cfg.example_words * scale)))
 
                 score, mass, n_tok = scorer.score(build)
-                rec = {"token_id": coin["token_id"], "score": score, "answer_mass": mass, "prompt_tokens": n_tok}
+                rec = {"token_id": coin["token_id"], "score": score if np.isfinite(score) else None,
+                       "answer_mass": mass if np.isfinite(mass) else None, "prompt_tokens": n_tok}
                 f.write(json.dumps(rec) + "\n")
                 f.flush()
                 done[coin["token_id"]] = rec
@@ -199,9 +216,13 @@ def run_lm(cfg: Config, df: pd.DataFrame, model_name: str, mode: str = "zero",
             scorer.close()
 
     out = target[["token_id", "split"]].copy()
-    out["score"] = [done[t]["score"] for t in out["token_id"]]
-    out["answer_mass"] = [done[t]["answer_mass"] for t in out["token_id"]]
-    out.to_csv(cfg.preds_dir / f"{tag}.csv", index=False)
+    for col in ("score", "answer_mass"):
+        out[col] = pd.to_numeric([done[t][col] for t in out["token_id"]], errors="coerce")
+    out["parse_ok"] = np.isfinite(out["score"])
+    destination = cfg.preds_dir / f"{tag}.csv"
+    pending = destination.with_suffix(".tmp")
+    out.to_csv(pending, index=False)
+    pending.replace(destination)
     low = float((out["answer_mass"] < 0.5).mean())
     print(f"[{tag}] scored {len(out)} coins; mean P(Yes) share {out['score'].mean():.3f}; "
           f"{low:.0%} of prompts put under half their probability on Yes/No"

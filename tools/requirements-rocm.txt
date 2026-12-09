@@ -1,0 +1,15 @@
+# Install ROCm PyTorch first, from the PyTorch ROCm wheel index.
+numpy==2.5.5
+pandas==2.3.3
+pyarrow==26.0.1
+scikit-learn==1.9.1
+scipy==1.18.1
+lifelines==0.30.3
+transformers==5.24.0
+peft==0.22.0
+accelerate==1.16.0
+bitsandbytes==0.50.2
+sentence-transformers==6.3.0
+requests
+beautifulsoup4
+lxml

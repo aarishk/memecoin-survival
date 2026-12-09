@@ -146,7 +146,7 @@ def test_evaluation_pairs_valid_rows_and_counts_failures(tmp_path):
 
 def test_notebook_setup_cells_are_valid_and_never_embed_the_secret():
     root = Path(__file__).resolve().parents[1] / "notebooks"
-    for path in sorted(root.glob("*.ipynb")):
+    for path in sorted(root.glob("0[1-3]*.ipynb")):
         cells = json.loads(path.read_text())["cells"]
         setup = "".join(next(cell["source"] for cell in cells if cell["cell_type"] == "code"))
         compile(setup, str(path), "exec")

@@ -1,0 +1,14 @@
+{
+  "n_validation_compared": 300,
+  "validation_positives": 18,
+  "validation_average_precision": {
+    "qwen_zero": 0.10004212401829538,
+    "qwen_icl": 0.05332231503513252,
+    "qwen_rag": 0.055466964530088085,
+    "fingpt_zero": 0.0743558418061104,
+    "finbert": 0.04031793758590652
+  },
+  "best_text_model": "qwen_zero",
+  "best_prompted_model": "qwen_zero",
+  "best_qwen": "qwen_zero"
+}

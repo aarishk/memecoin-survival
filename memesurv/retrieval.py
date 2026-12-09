@@ -9,9 +9,11 @@ from .config import EMBEDDING_MODEL
 class Retriever:
     """kind='minilm' uses sentence embeddings; kind='tfidf' needs no model download."""
 
-    def __init__(self, kind: str = "minilm", model_name: str = EMBEDDING_MODEL):
+    def __init__(self, kind: str = "minilm", model_name: str = EMBEDDING_MODEL,
+                 revision: str | None = None):
         self.kind = kind
         self.model_name = model_name
+        self.revision = revision
         self._model = None
         self._index = None
 
@@ -25,7 +27,7 @@ class Retriever:
         if self.kind == "minilm":
             if self._model is None:
                 from sentence_transformers import SentenceTransformer
-                self._model = SentenceTransformer(self.model_name)
+                self._model = SentenceTransformer(self.model_name, revision=self.revision)
             return np.asarray(self._model.encode(list(texts), batch_size=64, normalize_embeddings=True,
                                                  show_progress_bar=False))
         raise ValueError(f"Unknown retriever '{self.kind}'")
@@ -40,6 +42,4 @@ class Retriever:
         sims = q @ self._index.T
         sims = np.asarray(sims.todense()) if hasattr(sims, "todense") else np.asarray(sims)
         k = min(k, sims.shape[1])
-        top = np.argpartition(-sims, k - 1, axis=1)[:, :k]
-        order = np.take_along_axis(sims, top, axis=1).argsort(axis=1)[:, ::-1]
-        return np.take_along_axis(top, order, axis=1).tolist()
+        return np.argsort(-sims, axis=1, kind="stable")[:, :k].tolist()

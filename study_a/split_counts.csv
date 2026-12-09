@@ -1,0 +1,4 @@
+split,coins,confirmed,positive_sites
+test,448,20,20
+train,148,20,20
+val,300,18,13

@@ -5,7 +5,7 @@ import copy
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import average_precision_score, roc_auc_score
 
 from .config import Config
 from .webtext import truncate_words
@@ -15,8 +15,9 @@ def _texts(df: pd.DataFrame, max_words: int) -> list[str]:
     return [f"{n} ({s}). {truncate_words(t, max_words)}" for n, s, t in zip(df["name"], df["symbol"], df["text"])]
 
 
-def run_finbert(cfg: Config, df: pd.DataFrame, name: str = "finbert") -> pd.DataFrame:
-    """Train on the train split, pick the best epoch on validation AUROC, score val and test.
+def run_finbert(cfg: Config, df: pd.DataFrame, name: str = "finbert",
+                selection=roc_auc_score) -> pd.DataFrame:
+    """Train on the train split, pick the best epoch on validation, score val and test.
 
     Writes predictions/finbert.csv and outputs/finbert_training_log.csv.
     """
@@ -28,15 +29,17 @@ def run_finbert(cfg: Config, df: pd.DataFrame, name: str = "finbert") -> pd.Data
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    tok = AutoTokenizer.from_pretrained(spec["model_id"])
+    tok = AutoTokenizer.from_pretrained(spec["model_id"], revision=spec.get("revision"))
     model = AutoModelForSequenceClassification.from_pretrained(
-        spec["model_id"], num_labels=2, ignore_mismatched_sizes=True).to(device)   # new 2-class head
+        spec["model_id"], revision=spec.get("revision"), use_safetensors=spec.get("use_safetensors"),
+        num_labels=2, ignore_mismatched_sizes=True).to(device)
     max_len = min(cfg.finbert_max_len, getattr(model.config, "max_position_embeddings", 512))
 
     parts = {s: df[df["split"] == s].reset_index(drop=True) for s in ("train", "val", "test")}
 
     def encode(frame):
-        enc = tok(_texts(frame, 400), truncation=True, max_length=max_len, padding="max_length", return_tensors="pt")
+        enc = tok(_texts(frame, cfg.max_words), truncation=True, max_length=max_len,
+                  padding="max_length", return_tensors="pt")
         return enc["input_ids"], enc["attention_mask"]
 
     def loader(frame, shuffle):
@@ -65,7 +68,7 @@ def run_finbert(cfg: Config, df: pd.DataFrame, name: str = "finbert") -> pd.Data
     use_amp = device.type == "cuda"
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
-    best_auc, best_state, log = -1.0, None, []
+    best_metric, best_state, log = -1.0, None, []
     for epoch in range(1, cfg.finbert_epochs + 1):
         model.train()
         losses = []
@@ -84,10 +87,12 @@ def run_finbert(cfg: Config, df: pd.DataFrame, name: str = "finbert") -> pd.Data
         val_p = predict(parts["val"])
         y_val = parts["val"]["survive"].values
         auc = roc_auc_score(y_val, val_p) if len(set(y_val)) == 2 else float("nan")
-        log.append({"epoch": epoch, "train_loss": float(np.mean(losses)), "val_auroc": auc})
-        print(f"  [finbert] epoch {epoch}: train loss {np.mean(losses):.4f}, validation AUROC {auc:.3f}")
-        if best_state is None or (auc == auc and auc > best_auc):
-            best_auc = auc if auc == auc else best_auc
+        ap = average_precision_score(y_val, val_p) if len(set(y_val)) == 2 else float("nan")
+        value = selection(y_val, val_p) if len(set(y_val)) == 2 else float("nan")
+        log.append({"epoch": epoch, "train_loss": float(np.mean(losses)), "val_auroc": auc, "val_ap": ap})
+        print(f"  [finbert] epoch {epoch}: train loss {np.mean(losses):.4f}, val AUROC {auc:.3f}, val AP {ap:.3f}")
+        if best_state is None or value > best_metric:
+            best_metric = value if np.isfinite(value) else best_metric
             best_state = copy.deepcopy({k: v.detach().cpu() for k, v in model.state_dict().items()})
     model.load_state_dict(best_state)
 
@@ -99,5 +104,5 @@ def run_finbert(cfg: Config, df: pd.DataFrame, name: str = "finbert") -> pd.Data
     out = pd.concat(frames, ignore_index=True)
     out.to_csv(cfg.preds_dir / f"{name}.csv", index=False)
     pd.DataFrame(log).to_csv(cfg.out_dir / "finbert_training_log.csv", index=False)
-    print(f"[finbert] best validation AUROC {best_auc:.3f}; scored {len(out)} coins.")
+    print(f"[finbert] best validation {selection.__name__}: {best_metric:.3f}; scored {len(out)} coins.")
     return out
